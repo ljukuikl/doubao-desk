@@ -1,0 +1,60 @@
+{
+  "name": "doubao-desk",
+  "version": "0.2.2",
+  "private": true,
+  "description": "多主题豆包多账号桌面工作台",
+  "author": "Doubao Desk Project",
+  "license": "UNLICENSED",
+  "repository": { "type": "git", "url": "git+https://github.com/ljukuikl/doubao-desk.git" },
+  "homepage": "https://github.com/ljukuikl/doubao-desk#readme",
+  "bugs": { "url": "https://github.com/ljukuikl/doubao-desk/issues" },
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "node desktop/launch.cjs",
+    "preview": "node preview.mjs",
+    "test": "node --test tests/model.test.cjs tests/desktop-core.test.cjs tests/themes.test.cjs tests/release-cleanup.test.cjs",
+    "test:browser": "node tests/browser-smoke.mjs",
+    "test:desktop": "node tests/electron-smoke.mjs",
+    "test:package": "node tests/package-smoke.mjs",
+    "check": "node --check app.js && node --check model.js && node --check themes.js && node --check preview.mjs && node --check desktop/main.cjs && node --check desktop/core.cjs && node --check desktop/preload.cjs && node --check build/prune-releases.cjs",
+    "icon": "node build/make-icon.cjs",
+    "setup:runtime": "node build/install-electron.cjs",
+    "pack": "npm run icon && electron-builder --win --x64 --dir",
+    "dist": "npm run icon && electron-builder --win nsis portable --x64",
+    "postdist": "npm run test:package && npm run release:finalize",
+    "release:finalize": "node tests/verify-release.cjs && node build/prune-releases.cjs",
+    "release:clean": "node build/prune-releases.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0"
+  },
+  "overrides": { "tar": "8.1.3" },
+  "build": {
+    "appId": "local.doubaodesk.desktop",
+    "productName": "Doubao Desk",
+    "asar": true,
+    "compression": "normal",
+    "electronDist": "node_modules/electron/dist",
+    "directories": { "output": "release", "buildResources": "build" },
+    "files": ["index.html", "styles.css", "themes.css", "themes.js", "app.js", "model.js", "desktop/**/*.cjs", "build/icon.ico", "package.json"],
+    "win": {
+      "icon": "build/icon.ico",
+      "executableName": "DoubaoDesk",
+      "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }]
+    },
+    "nsis": {
+      "artifactName": "DoubaoDesk-${version}-Setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "shortcutName": "豆包工作台",
+      "deleteAppDataOnUninstall": false,
+      "installerLanguages": ["zh_CN", "en_US"],
+      "language": "2052"
+    },
+    "portable": { "artifactName": "DoubaoDesk-${version}-Portable.${ext}" }
+  }
+}

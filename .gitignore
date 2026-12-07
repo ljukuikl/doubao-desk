@@ -1,0 +1,19 @@
+node_modules/
+release/
+artifacts/
+*.log
+.DS_Store
+
+# Local credentials, signing material and user profiles must not be published.
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+user-data/
+Partitions/
+accounts-v2.json
+preferences-v1.json
+downloads-v1.json
+*.tmp
+Thumbs.db

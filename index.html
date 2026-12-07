@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="cream">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f7f6f2">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'">
+  <title>豆包工作台 · 界面原型</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23526ed3'/%3E%3Crect x='15' y='15' width='24' height='24' rx='8' fill='white' opacity='.65'/%3E%3Crect x='25' y='25' width='24' height='24' rx='8' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="themes.css">
+  <script src="themes.js"></script>
+  <script src="model.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l-3 2V11.5A8.5 8.5 0 0 1 10.5 3h2a8.5 8.5 0 0 1 8.5 8.5Z"/><path d="M7 10h10M7 14h6"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="m9 3-.6 2.2-2 .9-2.1-.6-2 3.5 1.6 1.6v2.8L2.3 15l2 3.5 2.1-.6 2 .9L9 21h4l.6-2.2 2-.9 2.1.6 2-3.5-1.6-1.6v-2.8L19.7 9l-2-3.5-2.1.6-2-.9L13 3Z"/><circle cx="11" cy="12" r="3"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9Z"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h.1M3 12h.1M3 18h.1"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6ZM13 6l5 5"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/></symbol>
+    </defs>
+  </svg>
+
+  <a href="#main-content" class="skip-link">跳转到主要内容</a>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="主导航">
+      <a class="brand" href="#overview" aria-label="豆包工作台首页">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span></span>
+        <span><strong>豆包工作台</strong><small>DOUBAO DESK</small></span>
+      </a>
+      <div class="workspace-label"><span class="workspace-dot"></span>我的工作空间<span class="version-badge" id="app-mode">原型</span></div>
+      <nav class="main-nav">
+        <a href="#overview" class="nav-item active" data-page="overview"><svg class="icon"><use href="#i-grid"/></svg><span>账号总览</span><span class="nav-count" id="nav-count">6</span></a>
+        <a href="#workspace" class="nav-item" data-page="workspace"><svg class="icon"><use href="#i-chat"/></svg><span>网页工作台</span></a>
+        <a href="#downloads" class="nav-item" data-page="downloads"><svg class="icon"><use href="#i-download"/></svg><span>下载中心</span></a>
+        <div class="nav-separator"></div>
+        <a href="#settings" class="nav-item" data-page="settings"><svg class="icon"><use href="#i-settings"/></svg><span>偏好设置</span></a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="local-note"><span class="local-icon"><svg class="icon"><use href="#i-lock"/></svg></span><div><strong>一个账号，一方空间</strong><p id="session-note">独立会话将在正式版接入</p></div></div>
+        <div class="sidebar-footer"><span><svg class="icon"><use href="#i-sun"/></svg><span id="current-theme-label">奶白极简</span></span><button class="text-button" data-action="about">关于原型</button></div>
+      </div>
+    </aside>
+
+    <div class="main-shell">
+      <header class="topbar"><div class="breadcrumbs">我的工作空间<span>/</span><strong id="breadcrumb">账号总览</strong></div><button class="prototype-badge" data-action="about"><span></span>界面原型 · 未连接豆包<svg class="icon"><use href="#i-info"/></svg></button></header>
+      <main id="main-content" tabindex="-1">
+        <section id="page-overview" class="page" aria-labelledby="overview-title">
+          <div class="page-heading"><div><p class="eyebrow">YOUR ACCOUNTS, IN ONE PLACE</p><h1 id="overview-title">每个账号，都井井有条<span class="title-period">。</span></h1><p class="page-description">把工作、生活和灵感分开，让切换变得简单。</p></div><button class="button button-primary" data-action="add"><svg class="icon"><use href="#i-plus"/></svg>新建演示账号</button></div>
+          <div class="stats-row" aria-label="原型数据概览">
+            <div class="stat-card"><div><span class="stat-label">全部账号</span><div class="stat-value"><strong id="stat-total">6</strong><span id="stat-spaces-description">个独立空间 · 规划中</span></div></div><span class="stat-icon blue"><svg class="icon"><use href="#i-layers"/></svg></span></div>
+            <div class="stat-card"><div><span class="stat-label" id="stat-ready-label">标记为可用</span><div class="stat-value"><strong id="stat-ready">4</strong><span id="stat-ready-description">仅演示状态</span></div></div><span class="stat-icon sage"><svg class="icon"><use href="#i-check"/></svg></span></div>
+            <div class="stat-card"><div><span class="stat-label">账号分组</span><div class="stat-value"><strong id="stat-groups">3</strong><span>常用 / 工作 / 个人</span></div></div><span class="stat-icon sand"><svg class="icon"><use href="#i-folder"/></svg></span></div>
+          </div>
+          <div class="section-heading"><div class="section-title"><h2>我的账号</h2><span class="count-pill" id="result-count">6</span></div><div class="view-switch" role="group" aria-label="账号显示方式"><button class="icon-button selected" data-action="view-grid" aria-label="卡片视图" aria-pressed="true"><svg class="icon"><use href="#i-grid"/></svg></button><button class="icon-button" data-action="view-list" aria-label="列表视图" aria-pressed="false"><svg class="icon"><use href="#i-list"/></svg></button></div></div>
+          <div class="filter-toolbar"><div id="group-filters" class="filter-tabs" role="group" aria-label="按分组筛选"></div><label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="account-search" type="search" autocomplete="off" maxlength="100" placeholder="搜索账号或备注" aria-label="搜索账号或备注"><kbd aria-hidden="true">/</kbd></label></div>
+          <div id="account-grid" class="account-grid"></div>
+          <div class="page-footnote"><svg class="icon"><use href="#i-info"/></svg><span>这里的账号和状态均为演示数据，不包含真实登录信息。</span><button class="text-button" data-action="about">查看原型说明<svg class="icon"><use href="#i-arrow"/></svg></button></div>
+        </section>
+
+        <section id="page-workspace" class="page workspace-page" hidden aria-labelledby="workspace-title">
+          <div class="page-heading"><div><p class="eyebrow">A SPACE TO FOCUS</p><h1 id="workspace-title">网页工作台</h1><p class="page-description">切换账号，不打断思路。</p></div><span class="subtle-badge" id="workspace-mode-badge">网页接入待开发</span></div>
+          <div class="workspace-frame"><aside class="account-rail" aria-label="选择工作台账号"><div class="rail-title">我的账号<button class="icon-button" data-action="add" aria-label="新建演示账号"><svg class="icon"><use href="#i-plus"/></svg></button></div><div id="workspace-accounts"></div></aside><div class="web-preview"><div class="web-toolbar"><div id="current-account"></div><span class="web-placeholder-label" id="workspace-status"><svg class="icon"><use href="#i-lock"/></svg>网页占位 · 未建立真实会话</span><div class="web-toolbar-actions" data-desktop-only hidden><button class="button button-secondary button-small" data-action="reload-account" disabled>刷新</button><button class="button button-secondary button-small" data-action="open-account-window" disabled>独立窗口</button></div></div><div class="web-canvas"><div class="canvas-inner" data-browser-only><div class="preview-emblem"><svg class="icon"><use href="#i-spark"/></svg></div><span class="canvas-kicker">你的专注空间，已预留</span><h2>选好账号，再开始新的灵感。</h2><p>正式版将在这里加载所选账号的豆包网页。<br>当前仅演示布局与账号切换，不连接豆包、不发送消息。</p><div class="placeholder-composer" aria-label="对话框占位"><span>正式版的豆包网页将显示在此区域</span><span class="composer-arrow"><svg class="icon"><use href="#i-arrow"/></svg></span></div><div class="preview-chips"><span>独立登录空间 · 待实现</span><span>文件上传下载 · 待实现</span></div></div><span class="canvas-caption" data-browser-only>这是软件外壳的界面方案，并非已接入的豆包页面。</span><div class="workspace-fallback" data-desktop-only hidden><div class="preview-emblem"><svg class="icon"><use href="#i-chat"/></svg></div><h2 id="workspace-fallback-title">选择账号，打开独立空间</h2><p id="workspace-fallback-description">新建账号会创建独立的本机空间，请在豆包网页内自行完成登录。</p><button id="workspace-retry" class="button button-secondary" data-action="reload-account" hidden>重试加载</button></div></div><p class="workspace-login-note" data-desktop-only hidden>登录状态以网页为准 · 请在豆包网页内完成登录</p></div></div>
+        </section>
+
+        <section id="page-downloads" class="page" hidden aria-labelledby="downloads-title"><div class="page-heading"><div><p class="eyebrow">EVERY FILE, WELL PLACED</p><h1 id="downloads-title">下载中心</h1><p class="page-description">文件跟着账号走，查找少一点弯路。</p></div><div class="download-heading-actions"><span class="subtle-badge" id="downloads-count">0 个真实下载</span><button class="button button-secondary button-small" data-action="open-downloads-directory" data-desktop-only hidden>打开下载目录</button></div></div><div class="empty-panel" data-browser-only><span class="empty-illustration"><svg class="icon"><use href="#i-download"/></svg></span><h2>给文件，留一个整齐的位置</h2><p>原型尚未连接下载功能，因此这里不展示虚构的下载记录。<br>正式版计划按账号归档文件，并支持打开所在文件夹。</p><button class="button button-secondary" data-action="go-workspace">看看网页工作台<svg class="icon"><use href="#i-arrow"/></svg></button></div><div id="desktop-downloads" data-desktop-only hidden></div></section>
+
+        <section id="page-settings" class="page" hidden aria-labelledby="settings-title">
+          <div class="page-heading"><div><p class="eyebrow">MAKE IT FEEL LIKE YOURS</p><h1 id="settings-title">偏好设置</h1><p class="page-description">保留需要的，简化多余的。</p></div></div>
+          <div class="settings-card">
+            <div class="settings-card-heading"><span class="stat-icon sand"><svg class="icon"><use href="#i-sun"/></svg></span><div><h2>外观与布局</h2><p>五种配色，即选即用；保留原有紧凑布局。</p></div></div>
+            <div class="setting-row theme-setting">
+              <fieldset id="theme-picker" class="theme-picker" aria-describedby="theme-scope-note theme-save-status">
+                <legend>主题外观</legend>
+                <p id="theme-scope-note" class="theme-scope-note">仅改变管理器外观，不修改豆包网页。</p>
+                <div id="theme-options" class="theme-grid"></div>
+                <p id="theme-save-status" class="theme-save-status" role="status" aria-live="polite" aria-atomic="true"></p>
+              </fieldset>
+            </div>
+            <div class="setting-row"><div><h3>账号卡片密度</h3><p>预览舒适与紧凑两种排列。</p></div><div class="density-switch" role="group" aria-label="卡片密度"><button class="button button-small" data-action="density-comfortable">舒适</button><button class="button button-small" data-action="density-compact">紧凑</button></div></div>
+          </div>
+          <div class="settings-card"><div class="settings-card-heading"><span class="stat-icon blue"><svg class="icon"><use href="#i-lock"/></svg></span><div><h2>原型数据</h2><p>不保存密码、Cookie 或任何豆包登录资料。</p></div></div><div class="setting-row"><div><h3>本机保存</h3><p>只在当前浏览器保存演示账号名称、分组、备注和布局偏好。</p></div><span class="subtle-badge" id="storage-status">浏览器本地存储</span></div><div class="setting-row"><div><h3>恢复初始演示</h3><p>清除自行添加的演示账号，恢复最初的六个示例。</p></div><button class="button button-secondary button-small" data-action="reset">恢复演示数据</button></div></div><div class="settings-note"><svg class="icon"><use href="#i-info"/></svg><p>当前交付是界面原型，不是正式账号管理器。真实登录、会话隔离、文件下载和 EXE 打包均尚未实现。</p></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="account-dialog" class="dialog" aria-labelledby="account-dialog-title"><form id="account-form"><div class="dialog-heading"><div><p class="eyebrow">DEMO ACCOUNT</p><h2 id="account-dialog-title">新建演示账号</h2></div><button type="button" class="icon-button" data-action="close-dialog" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></div><p class="dialog-description">仅用于审查界面，不会创建或登录真实豆包账号。</p><input id="edit-id" type="hidden"><label class="form-field">账号名称<input id="form-name" name="name" required maxlength="24" placeholder="例如：我的灵感空间" autocomplete="off"></label><div class="form-columns"><label class="form-field">账号分组<select id="form-group" name="group"><option>常用</option><option>工作</option><option>个人</option></select></label><label class="form-field" id="form-status-field">演示状态<select id="form-status" name="status"><option value="ready">可用（仅演示）</option><option value="signin">待登录（仅演示）</option></select></label></div><label class="form-field">备注 <span class="optional">可选</span><textarea id="form-note" name="note" rows="3" maxlength="80" placeholder="给这个空间写一句简短的说明"></textarea></label><p id="form-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="button button-secondary" data-action="close-dialog">取消</button><button type="submit" class="button button-primary">保存演示账号</button></div></form></dialog>
+  <dialog id="info-dialog" class="dialog" aria-labelledby="info-title"><div class="dialog-heading"><div><p class="eyebrow">PROTOTYPE / 0.1</p><h2 id="info-title">关于这个原型</h2></div><button class="icon-button" data-action="close-dialog" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></div><div id="info-body" class="info-body"></div><div class="dialog-actions" id="info-actions"></div></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
