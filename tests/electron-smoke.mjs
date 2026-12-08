@@ -8,7 +8,9 @@ import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 
 const require = createRequire(import.meta.url);
+const { startReport, finishReport } = require('../build/release-reports.cjs');
 const root = fileURLToPath(new URL('../', import.meta.url));
+const reportEvidence = startReport(root, 'desktop');
 const artifacts = path.join(root, 'artifacts');
 const layoutOnly = process.argv.slice(2).includes('--layout-only');
 const phases = layoutOnly ? ['layout'] : ['seed', 'restore', 'layout', 'live'];
@@ -66,7 +68,8 @@ try {
   }
   assert.equal(layout.screenshots.workspace.kind, 'desktopCapturer-window', 'Workspace evidence must include its native child view');
   const live = layoutOnly ? null : JSON.parse(await readFile(path.join(artifacts, 'doubao-live-check.json'), 'utf8'));
-  await writeFile(path.join(artifacts, 'desktop-checks.json'), JSON.stringify({ result: 'passed', mode: layoutOnly ? 'layout-only' : 'full', checks: results.reduce((sum, result) => sum + result.checks.length, 0), phases: results, layout, live }, null, 2));
+  const desktopReport = finishReport(root, reportEvidence);
+  await writeFile(path.join(artifacts, 'desktop-checks.json'), JSON.stringify({ result: 'passed', evidence: desktopReport, mode: layoutOnly ? 'layout-only' : 'full', checks: results.reduce((sum, result) => sum + result.checks.length, 0), phases: results, layout, live }, null, 2));
   console.log(layoutOnly ? 'Desktop layout checks passed (isolated test profile; seed/restore/live not run).' : `Desktop integration checks passed, including layout. Official page loaded: ${live.loaded}. Actual sign-in remains unverified.`);
 } finally {
   await new Promise(resolve => fixture.close(resolve));

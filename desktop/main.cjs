@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { DesktopStore, partitionFor, clampBounds, isWebUrl, uniqueDownloadPath } = require('./core.cjs');
 const { getTheme } = require('../themes.js');
+const { runCleanup } = require('./lifecycle.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const SHELL_FILE = path.join(ROOT, 'index.html');
@@ -35,6 +36,7 @@ class DeskController {
     this.request = null;
     this.busy = new Set();
     this.closing = false;
+    this.disposal = null;
     this.downloadTimer = null;
   }
   snapshot() {
@@ -145,12 +147,15 @@ class DeskController {
   closeView(id) {
     const entry = this.entries.get(id);
     if (!entry) return;
+    const failures = [];
+    const attempt = (label, operation) => { try { operation(); } catch (error) { failures.push(new Error(`${label}：${error.message}`, { cause: error })); } };
+    attempt(`隐藏 ${id} 网页`, () => entry.view.setVisible(false));
+    if (!this.window.isDestroyed()) attempt(`移除 ${id} 网页视图`, () => this.window.contentView.removeChildView(entry.view));
+    if (!entry.view.webContents.isDestroyed()) attempt(`关闭 ${id} 网页进程`, () => entry.view.webContents.close({ waitForBeforeUnload: false }));
     this.entries.delete(id);
-    entry.view.setVisible(false);
-    if (!this.window.isDestroyed()) this.window.contentView.removeChildView(entry.view);
-    if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close({ waitForBeforeUnload: false });
     if (this.activeId === id) this.activeId = null;
     if (this.runtime[id]) this.runtime[id] = { ...this.runtime[id], phase: 'idle', error: '' };
+    if (failures.length) throw new AggregateError(failures, `账号「${id}」的网页清理未全部完成：${failures.map(error => error.message).join('；')}`);
   }
   applyBounds() {
     const entry = this.entries.get(this.activeId);
@@ -246,16 +251,27 @@ class DeskController {
       });
     } catch (error) { event.preventDefault(); console.error('Download setup:', error.message); }
   }
-  async flushSessions() { for (const ses of this.sessions.values()) { ses.flushStorageData(); await ses.cookies.flushStore(); } }
-  async dispose() {
-    if (this.closing) return;
+  flushSessions() {
+    return runCleanup([...this.sessions].flatMap(([id, ses]) => [
+      { label: `刷新 ${id} 网站存储`, run: () => ses.flushStorageData() },
+      { label: `刷新 ${id} Cookie`, run: () => ses.cookies.flushStore() }
+    ]), '部分账号会话刷新失败。');
+  }
+  dispose() {
+    if (this.disposal) return this.disposal;
     this.closing = true;
     clearTimeout(this.downloadTimer);
-    for (const id of [...this.entries.keys()]) this.closeView(id);
-    for (const children of this.popups.values()) for (const child of children) if (!child.isDestroyed()) child.destroy();
-    this.popups.clear();
-    this.store.saveDownloads();
-    await this.flushSessions();
+    const steps = [
+      ...[...this.entries.keys()].map(id => ({ label: `关闭 ${id} 网页`, run: () => this.closeView(id) })),
+      ...[...this.popups.values()].flatMap(children => [...children].map(child => ({ label: '关闭独立窗口', run: () => { if (!child.isDestroyed()) child.destroy(); } }))),
+      { label: '清理独立窗口记录', run: () => this.popups.clear() },
+      { label: '保存下载记录', run: () => this.store.saveDownloads() },
+      { label: '刷新账号会话', run: () => this.flushSessions() }
+    ];
+    // Assign the shared promise before invoking any cleanup callback, including
+    // callbacks that might re-enter dispose(). All callers await the same work.
+    this.disposal = Promise.resolve().then(() => runCleanup(steps, '退出清理未全部完成。'));
+    return this.disposal;
   }
 }
 

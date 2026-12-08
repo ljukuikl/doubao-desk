@@ -1,6 +1,6 @@
 {
   "name": "doubao-desk",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "description": "多主题豆包多账号桌面工作台",
   "author": "Doubao Desk Project",
@@ -12,11 +12,11 @@
   "scripts": {
     "start": "node desktop/launch.cjs",
     "preview": "node preview.mjs",
-    "test": "node --test tests/model.test.cjs tests/desktop-core.test.cjs tests/themes.test.cjs tests/motion.test.cjs tests/release-cleanup.test.cjs",
+    "test": "node --test tests/model.test.cjs tests/desktop-core.test.cjs tests/themes.test.cjs tests/motion.test.cjs tests/lifecycle.test.cjs tests/release-reports.test.cjs tests/release-cleanup.test.cjs",
     "test:browser": "node tests/browser-smoke.mjs",
     "test:desktop": "node tests/electron-smoke.mjs",
     "test:package": "node tests/package-smoke.mjs",
-    "check": "node --check app.js && node --check model.js && node --check themes.js && node --check motion.js && node --check preview.mjs && node --check desktop/main.cjs && node --check desktop/core.cjs && node --check desktop/preload.cjs && node --check build/prune-releases.cjs",
+    "check": "node --check app.js && node --check model.js && node --check themes.js && node --check motion.js && node --check preview.mjs && node --check desktop/main.cjs && node --check desktop/core.cjs && node --check desktop/preload.cjs && node --check desktop/lifecycle.cjs && node --check build/prune-releases.cjs && node --check build/release-reports.cjs",
     "icon": "node build/make-icon.cjs",
     "setup:runtime": "node build/install-electron.cjs",
     "pack": "npm run icon && electron-builder --win --x64 --dir",

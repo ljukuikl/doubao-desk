@@ -5,12 +5,16 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+const require = createRequire(import.meta.url);
+const { startReport, finishReport } = require('../build/release-reports.cjs');
 import { runBrowserThemeChecks, checkDesktopThemeStorageIsolation } from './theme-browser-smoke.mjs';
 import { installInitialMotionProbe, checkInitialMotion, runBrowserMotionChecks, runDesktopMotionChecks } from './motion-browser-smoke.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const artifacts = path.join(root, 'artifacts');
+const reportEvidence = startReport(root, 'browser');
 const chromePath = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(candidate => candidate && existsSync(candidate));
 if (!chromePath) throw new Error('Chrome not found. Set CHROME_PATH to a Chrome/Chromium executable.');
 const profile = await mkdtemp(path.join(tmpdir(), 'doubao-ui-review-'));
@@ -221,7 +225,8 @@ try {
   assert.deepEqual(errors, []);
   assert.deepEqual(externalRequests, []);
   passed('no browser runtime/console errors and no external HTTP requests');
-  await writeFile(path.join(artifacts, 'browser-checks.json'), JSON.stringify({ result: motionFailures.length ? 'failed' : 'passed', checks, errors, externalRequests, motionFailures, screenshots: ['01-overview.png', '02-list.png', '03-workspace.png', '04-settings.png', '05-mobile.png', ...themeScreenshots] }, null, 2));
+  const browserReport = finishReport(root, reportEvidence);
+  await writeFile(path.join(artifacts, 'browser-checks.json'), JSON.stringify({ result: motionFailures.length ? 'failed' : 'passed', evidence: browserReport, checks, errors, externalRequests, motionFailures, screenshots: ['01-overview.png', '02-list.png', '03-workspace.png', '04-settings.png', '05-mobile.png', ...themeScreenshots] }, null, 2));
   assert.deepEqual(motionFailures, [], 'browser motion regressions (full evidence: artifacts/browser-checks.json)');
   console.log(`\n${checks.length} browser checks passed. Screenshots: artifacts/`);
 } finally {

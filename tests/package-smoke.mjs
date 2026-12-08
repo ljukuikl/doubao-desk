@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,11 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const require = createRequire(import.meta.url);
+const { startReport, finishReport, fingerprint, releaseArtifacts } = require('../build/release-reports.cjs');
 const version = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
+const reportEvidence = startReport(root, 'package');
+const artifactsSnapshot = releaseArtifacts(root, version);
 const artifacts = path.join(root, 'artifacts');
 await mkdir(artifacts, { recursive: true });
 const temporary = await mkdtemp(path.join(tmpdir(), 'doubao-packaged-check-'));
@@ -28,6 +33,8 @@ async function verify(executable, label) {
   const port = finder.address().port;
   await new Promise(resolve => finder.close(resolve));
   const data = path.join(temporary, label);
+  const executableFingerprint = fingerprint(executable);
+  assert.deepEqual(executableFingerprint, artifactsSnapshot[label], `${label} executable changed after release inventory.`);
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.DOUBAO_DESK_SELF_TEST;
@@ -93,10 +100,11 @@ async function verify(executable, label) {
     const themes = await evaluate('window.DeskThemes.THEMES');
     for (const theme of themes) {
       await evaluate(`document.querySelector('input[name="desk-theme"][value="${theme.id}"]').click()`);
-      await until(() => evaluate(`document.documentElement.dataset.theme === '${theme.id}' && !document.getElementById('theme-picker').disabled && !document.documentElement.classList.contains('theme-transitioning')`), `packaged theme ${theme.id}`);
-      const actual = await evaluate('({background:getComputedStyle(document.body).backgroundColor,scheme:getComputedStyle(document.documentElement).colorScheme,checked:document.querySelector("input[name=desk-theme]:checked").value})');
       const rgb = theme.bg.slice(1).match(/../g).map(value => parseInt(value, 16));
-      assert.equal(actual.background, `rgb(${rgb.join(', ')})`);
+      const expectedBackground = `rgb(${rgb.join(', ')})`;
+      await until(() => evaluate(`document.documentElement.dataset.theme === '${theme.id}' && !document.getElementById('theme-picker').disabled && !document.documentElement.classList.contains('theme-transitioning') && getComputedStyle(document.body).backgroundColor === ${JSON.stringify(expectedBackground)} && document.getAnimations().every(animation => animation.playState === 'finished')`), `packaged theme ${theme.id} fully painted`);
+      const actual = await evaluate('({background:getComputedStyle(document.body).backgroundColor,scheme:getComputedStyle(document.documentElement).colorScheme,checked:document.querySelector("input[name=desk-theme]:checked").value})');
+      assert.equal(actual.background, expectedBackground);
       assert.equal(actual.scheme, theme.scheme);
       assert.equal(actual.checked, theme.id);
     }
@@ -124,7 +132,7 @@ async function verify(executable, label) {
     // operation. Visual QA is recorded separately by the native-window tests.
     // The test itself enables CDP on loopback. Normal application startup does not.
     try { const processes = await send('SystemInfo.getProcessInfo'); browserPid = processes.processInfo.find(process => process.type === 'browser')?.id; } catch {}
-    checks.push({ label, executable: path.relative(root, executable), startup: true, actualUiCreateAndPersist: true, reload: true, isolatedDataDirectory: true, themes: themes.map(theme => theme.id), themeDiskPersistence: true, themeReload: true, downloadsPathPreserved: true });
+    checks.push({ label, version, executable: path.relative(root, executable), binary: executableFingerprint, startup: true, actualUiCreateAndPersist: true, reload: true, isolatedDataDirectory: true, themes: themes.map(theme => theme.id), themeDiskPersistence: true, themeReload: true, downloadsPathPreserved: true });
     console.log(`PASS ${label}: packaged application starts; all five themes render, save and reload; account creation/persistence remain intact.`);
     await evaluate('window.close(); true').catch(() => {});
     await until(() => child.exitCode !== null || child.signalCode !== null, 'packaged process exit', 15000);
@@ -142,7 +150,9 @@ async function verify(executable, label) {
 try {
   await verify(path.join(root, 'release', 'win-unpacked', 'DoubaoDesk.exe'), 'unpacked');
   await verify(path.join(root, 'release', `DoubaoDesk-${version}-Portable.exe`), 'portable');
-  await writeFile(path.join(artifacts, 'packaged-checks.json'), JSON.stringify({ result: 'passed', checks }, null, 2));
+  assert.deepEqual(releaseArtifacts(root, version), artifactsSnapshot, 'A package or unpacked app changed during EXE verification.');
+  const packageReport = finishReport(root, reportEvidence);
+  await writeFile(path.join(artifacts, 'packaged-checks.json'), JSON.stringify({ result: 'passed', evidence: packageReport, artifacts: artifactsSnapshot, checks }, null, 2));
 } finally {
   await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 }).catch(error => console.warn(`Temporary package profile cleanup: ${error.message}`));
 }
