@@ -75,6 +75,8 @@ export async function runBrowserThemeChecks(context) {
         id: root.dataset.theme,
         rootBackground: style.backgroundColor,
         bodyBackground: getComputedStyle(document.body).backgroundColor,
+        transitioning: root.classList.contains('theme-transitioning'),
+        backgroundAnimating: [root, document.body].some(element => element.getAnimations().some(animation => animation.effect.getKeyframes().some(frame => 'backgroundColor' in frame || 'background' in frame))),
         scheme: style.colorScheme,
         pickerDisabled: document.getElementById('theme-picker').disabled,
         pickerBusy: document.getElementById('theme-picker').getAttribute('aria-busy'),
@@ -92,10 +94,15 @@ export async function runBrowserThemeChecks(context) {
   async function assertTheme(id, { checkStorage = true } = {}) {
     const theme = THEMES.find(item => item.id === id);
     const name = contract.api.themes.find(item => item.id === id).name;
-    const state = await until(async () => {
+    await until(async () => {
       const current = await readTheme();
       return current.id === id && current.checked.length === 1 && current.checked[0] === id && current.label?.includes(name) && (!checkStorage || current.stored === id) ? current : false;
     }, `theme ${id}: applied, labeled, checked${checkStorage ? ' and saved as a plain id' : ''}`);
+    // Palette/radio/storage update before the color transition has finished.
+    const state = await until(async () => {
+      const current = await readTheme();
+      return current.id === id && !current.transitioning && !current.backgroundAnimating ? current : false;
+    }, `theme ${id}: actual background transition finished`);
     assert.equal(state.rootBackground, theme.background, `${id}: actual html background`);
     assert.equal(state.bodyBackground, theme.background, `${id}: actual body background`);
     assert.equal(state.scheme, theme.scheme, `${id}: actual color-scheme`);
@@ -155,6 +162,7 @@ export async function runBrowserThemeChecks(context) {
         await capture('theme-graphite-dialog.png');
       } finally {
         await evaluate("document.querySelector('#account-dialog [data-action=close-dialog]').click()");
+        await until(() => evaluate("!document.getElementById('account-dialog').open"), 'graphite account dialog to close');
       }
     }
     for (const page of ['overview', 'workspace', 'downloads', 'settings']) {
@@ -172,6 +180,7 @@ export async function runBrowserThemeChecks(context) {
       assert.ok(dialog.contentWidth <= dialog.width + 1, `${theme.id}: mobile dialog content must not overflow`);
     } finally {
       await evaluate("document.querySelector('#account-dialog [data-action=close-dialog]').click()");
+      await until(() => evaluate("!document.getElementById('account-dialog').open"), `${theme.id}: mobile account dialog to close`);
     }
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
     await selectPage('settings');

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { partitionFor } = require('../desktop/core.cjs');
+const motion = require('./motion-desktop.cjs');
 const THEME_IDS = ['cream', 'graphite', 'blue', 'sage', 'violet'];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function readThemeUI() {
@@ -15,6 +16,7 @@ function readThemeUI() {
   color.style.backgroundColor = theme?.bg || '';
   return {
     id, background: getComputedStyle(document.body).backgroundColor,
+    transitioning: document.documentElement.classList.contains('theme-transitioning'),
     expectedBackground: color.style.backgroundColor,
     scheme: getComputedStyle(document.documentElement).colorScheme,
     expectedScheme: theme?.scheme, name: theme?.name,
@@ -58,32 +60,36 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
   const ui = source => window.webContents.executeJavaScript(`(async () => { ${source}\n})()`, true);
   const passed = name => { checks.push(name); console.log(`PASS ${phase}: ${name}`); };
   const themeUI = () => ui(`return (${readThemeUI.toString()})();`);
-  const assertTheme = (id, statusState) => until(async () => {
-    const result = await themeUI();
-    assert.equal(result.pickerTag, 'FIELDSET');
-    assert.deepEqual(result.themes.map(theme => theme.id).sort(), [...THEME_IDS].sort());
-    assert.equal(new Set(result.themes.map(theme => theme.name)).size, 5);
-    assert.deepEqual(result.inputs.map(input => input.value).sort(), [...THEME_IDS].sort());
-    assert.ok(result.inputs.every(input => input.type === 'radio' && !input.disabled));
-    assert.deepEqual(result.inputs.filter(input => input.checked).map(input => input.value), [id]);
-    assert.equal(result.disabled, false);
-    assert.equal(result.id, id);
-    assert.ok(result.expectedBackground, `${id}: missing theme background metadata`);
-    assert.equal(result.background, result.expectedBackground, `${id}: shell background did not change`);
-    assert.equal(result.scheme, result.expectedScheme);
-    assert.ok(result.name?.trim(), `${id}: missing theme name`);
-    assert.equal(result.label, result.name);
-    assert.equal(result.statusRole, 'status');
-    if (statusState) {
-      assert.equal(result.statusState, statusState);
-      assert.ok(result.statusText.includes(result.name), 'Theme feedback must identify the retained/current theme');
-      assert.match(result.statusText, statusState === 'error' ? /失败|错误|无法|未保存/ : /已切换|已保存|成功/);
-    }
-    assert.equal(store.theme, id);
-    assert.equal(controller.snapshot().app.theme, id);
-    assert.equal((await ui('return window.doubaoDesktop.getState()')).app.theme, id);
-    return result;
-  }, `theme ${id}${statusState ? ` (${statusState})` : ''}`);
+  const assertTheme = async (id, statusState) => {
+    await motion.waitForMotion(ui, until);
+    return until(async () => {
+      const result = await themeUI();
+      assert.equal(result.pickerTag, 'FIELDSET');
+      assert.deepEqual(result.themes.map(theme => theme.id).sort(), [...THEME_IDS].sort());
+      assert.equal(new Set(result.themes.map(theme => theme.name)).size, 5);
+      assert.deepEqual(result.inputs.map(input => input.value).sort(), [...THEME_IDS].sort());
+      assert.ok(result.inputs.every(input => input.type === 'radio' && !input.disabled));
+      assert.deepEqual(result.inputs.filter(input => input.checked).map(input => input.value), [id]);
+      assert.equal(result.disabled, false);
+      assert.equal(result.id, id);
+      assert.equal(result.transitioning, false, 'Theme save/dataset readiness is not final color-transition completion');
+      assert.ok(result.expectedBackground, `${id}: missing theme background metadata`);
+      assert.equal(result.background, result.expectedBackground, `${id}: shell background did not change`);
+      assert.equal(result.scheme, result.expectedScheme);
+      assert.ok(result.name?.trim(), `${id}: missing theme name`);
+      assert.equal(result.label, result.name);
+      assert.equal(result.statusRole, 'status');
+      if (statusState) {
+        assert.equal(result.statusState, statusState);
+        assert.ok(result.statusText.includes(result.name), 'Theme feedback must identify the retained/current theme');
+        assert.match(result.statusText, statusState === 'error' ? /失败|错误|无法|未保存/ : /已切换|已保存|成功/);
+      }
+      assert.equal(store.theme, id);
+      assert.equal(controller.snapshot().app.theme, id);
+      assert.equal((await ui('return window.doubaoDesktop.getState()')).app.theme, id);
+      return result;
+    }, `theme ${id}${statusState ? ` (${statusState})` : ''}`);
+  };
   const beginThemeChange = async id => {
     const pending = await ui(`
       const picker = document.getElementById('theme-picker');
@@ -103,23 +109,26 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     assert.equal(preferences.downloadsPath, downloadsPath);
     assert.equal(store.downloadsPath, downloadsPath);
   };
-  const workspaceBounds = id => until(async () => {
-    const canvas = await ui("const rect = document.querySelector('.web-canvas').getBoundingClientRect(); return {x:rect.x,y:rect.y,width:rect.width,height:rect.height,right:rect.right,bottom:rect.bottom,viewportWidth:innerWidth,viewportHeight:innerHeight};");
-    const entry = controller.entries.get(id);
-    assert.ok(entry?.view.getVisible(), 'Native workspace must be visible');
-    assert.equal(controller.activeId, id);
-    assert.ok(canvas.width > 8 && canvas.height > 8 && canvas.x >= 0 && canvas.y >= 0 && canvas.right <= canvas.viewportWidth + 1 && canvas.bottom <= canvas.viewportHeight + 1);
-    const bounds = entry.view.getBounds();
-    for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(bounds[key] - canvas[key]) <= 1, `Native ${key} differs from shell canvas`);
-    return bounds;
-  }, `native workspace bounds ${id}`);
+  const workspaceBounds = async id => {
+    await motion.waitForMotion(ui, until);
+    return until(async () => {
+      const canvas = await ui("const rect = document.querySelector('.web-canvas').getBoundingClientRect(); return {x:rect.x,y:rect.y,width:rect.width,height:rect.height,right:rect.right,bottom:rect.bottom,viewportWidth:innerWidth,viewportHeight:innerHeight};");
+      const entry = controller.entries.get(id);
+      assert.ok(entry?.view.getVisible(), 'Native workspace must be visible');
+      assert.equal(controller.activeId, id);
+      assert.ok(canvas.width > 8 && canvas.height > 8 && canvas.x >= 0 && canvas.y >= 0 && canvas.right <= canvas.viewportWidth + 1 && canvas.bottom <= canvas.viewportHeight + 1);
+      const bounds = entry.view.getBounds();
+      for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(bounds[key] - canvas[key]) <= 1, `Native ${key} differs from shell canvas`);
+      return bounds;
+    }, `native workspace bounds ${id}`);
+  };
   const open = async id => {
     await ui(`await window.doubaoDesktop.selectAccount(${JSON.stringify(id)}); location.hash = 'workspace';`);
     await until(() => controller.entries.get(id) && controller.runtime[id]?.phase === 'loaded', `loaded account ${id}`);
     return controller.entries.get(id).view.webContents;
   };
   await until(() => ui("return Boolean(window.doubaoDesktop && document.getElementById('nav-count'))"), 'desktop bridge');
-  await delay(250);
+  await motion.waitForMotion(ui, until);
   assert.equal(await ui('return typeof require'), 'undefined');
   assert.equal(window.webContents.getLastWebPreferences().sandbox, true);
   passed('local UI is sandboxed and uses the narrow preload bridge');
@@ -158,6 +167,8 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     assert.equal(partitionFor(first.id), oldPartition);
     assert.equal(await a.executeJavaScript("localStorage.getItem('isolation_probe')"), 'alpha');
     passed('renaming keeps the same account ID and login-space partition');
+
+    await motion.run({ app, window, controller, store, ui, until, workspaceBounds, accountIds: [first.id, second.id], passed });
 
     const boundsBeforeThemes = await workspaceBounds(first.id);
     const accountsBeforeThemes = fs.readFileSync(store.accountsFile, 'utf8');
@@ -250,6 +261,7 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     await until(() => ui("return document.getElementById('account-dialog').open"), 'account dialog open');
     assert.equal(controller.entries.get(first.id).view.getVisible(), false);
     await ui("document.querySelector('#account-dialog [data-action=close-dialog]').click()");
+    await until(() => ui("return !document.getElementById('account-dialog').open"), 'account dialog actually closed after exit animation');
     await until(() => controller.entries.get(first.id).view.getVisible(), 'native page restored after dialog');
     await workspaceBounds(first.id);
     assert.equal(store.theme, 'graphite');
@@ -323,7 +335,7 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     await ui(`await window.doubaoDesktop.selectAccount(${JSON.stringify(second)}); location.hash='overview';`);
     await until(() => !controller.entries.get(second)?.view.getVisible(), 'overview view hidden');
     window.show();
-    await delay(250);
+    await motion.waitForMotion(ui, until);
     fs.writeFileSync(path.join(artifacts, 'desktop-overview.png'), (await window.webContents.capturePage()).toPNG());
   } else if (phase === 'layout') {
     await require('./layout-review.cjs').run({ app, window, controller, store, artifacts, ui, until, delay, passed, errors });
@@ -349,6 +361,7 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
         window.show();
         window.focus();
         await delay(300);
+        await motion.waitForMotion(ui, until);
         const { desktopCapturer, screen } = require('electron');
         const bounds = window.getBounds();
         const scale = screen.getDisplayMatching(bounds).scaleFactor;
@@ -373,6 +386,7 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
           evidence.page = JSON.parse(probe.result.value);
           contents.debugger.detach();
         } catch (probeError) { evidence.probeError = probeError.message; }
+        await motion.waitForMotion(ui, until);
         fs.writeFileSync(path.join(artifacts, 'desktop-live-doubao.png'), (await window.capturePage()).toPNG());
       }
       console.log(`LIVE CHECK UNVERIFIED: ${error.message}`);

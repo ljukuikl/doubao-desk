@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const asar = require('@electron/asar');
 const root = path.resolve(__dirname, '..');
 const archive = path.join(root, 'release', 'win-unpacked', 'resources', 'app.asar');
-const names = ['index.html', 'styles.css', 'themes.css', 'themes.js', 'app.js', 'model.js', 'desktop/main.cjs', 'desktop/core.cjs', 'desktop/preload.cjs'];
+const names = ['index.html', 'styles.css', 'themes.css', 'themes.js', 'motion.css', 'motion.js', 'app.js', 'model.js', 'desktop/main.cjs', 'desktop/core.cjs', 'desktop/preload.cjs'];
 for (const name of names) assert.ok(asar.extractFile(archive, name).equals(fs.readFileSync(path.join(root, name))), `Packaged source differs: ${name}`);
 assert.ok(!asar.listPackage(archive).some(name => /[\\/]node_modules[\\/]/.test(name)), 'Development node_modules must not be packaged.');
 const desktop = JSON.parse(fs.readFileSync(path.join(root, 'artifacts', 'desktop-checks.json'), 'utf8'));

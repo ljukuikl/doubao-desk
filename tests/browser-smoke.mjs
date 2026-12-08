@@ -7,6 +7,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { runBrowserThemeChecks, checkDesktopThemeStorageIsolation } from './theme-browser-smoke.mjs';
+import { installInitialMotionProbe, checkInitialMotion, runBrowserMotionChecks, runDesktopMotionChecks } from './motion-browser-smoke.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const artifacts = path.join(root, 'artifacts');
@@ -50,6 +51,7 @@ async function evaluate(expression) {
 }
 async function screenshot(name) {
   await until(() => evaluate("document.getElementById('toast').hidden"), 'transient notification to settle');
+  await until(() => evaluate("!document.documentElement.classList.contains('theme-transitioning') && document.getAnimations().every(animation => animation.playState === 'finished')"), 'screenshot animations to settle');
   await evaluate('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
   const result = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(path.join(artifacts, name), Buffer.from(result.data, 'base64'));
@@ -57,6 +59,12 @@ async function screenshot(name) {
 async function selectPage(page) {
   await evaluate(`location.hash = ${JSON.stringify(page)}`);
   await until(() => evaluate(`!document.getElementById('page-${page}').hidden`), `page ${page}`);
+}
+async function reloadUi(ready, label) {
+  const before = (await send('Page.getFrameTree')).frameTree.frame.loaderId;
+  await send('Page.reload');
+  await until(async () => (await send('Page.getFrameTree')).frameTree.frame.loaderId !== before, `${label}: new document`);
+  await until(() => evaluate(`document.readyState === 'complete' && (${ready})`), label);
 }
 async function assertNoOverflow(width, height) {
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -106,8 +114,11 @@ try {
   sessionId = attached.sessionId;
   for (const domain of ['Page', 'Runtime', 'Network', 'Log']) await send(`${domain}.enable`);
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  const initialMotionProbe = await installInitialMotionProbe({ send });
   await send('Page.navigate', { url: base });
   await until(() => evaluate("document.readyState === 'complete' && document.querySelectorAll('.account-card').length === 6"), 'initial UI');
+  await checkInitialMotion({ evaluate, send, passed }, initialMotionProbe);
   assert.equal(await evaluate("document.getElementById('stat-total').textContent"), '6');
   assert.equal(await evaluate("document.getElementById('stat-ready').textContent"), '4');
   assert.equal(await evaluate("document.querySelector('[aria-current=page]').dataset.page"), 'overview');
@@ -135,25 +146,28 @@ try {
   assert.ok(await evaluate("document.getElementById('account-dialog').open"));
   assert.equal(await evaluate('document.activeElement.id'), 'form-name');
   await evaluate("document.getElementById('form-name').value='审查示例'; document.getElementById('form-group').value='个人'; document.getElementById('form-note').value='<img src=x onerror=\"window.__injected=true\">'; document.getElementById('account-form').requestSubmit()");
+  await until(() => evaluate("!document.getElementById('account-dialog').open"), 'created account dialog to close');
   assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 7);
   assert.equal(await evaluate("document.querySelectorAll('#account-grid img').length"), 0);
   assert.ok(await evaluate("document.getElementById('account-grid').textContent.includes('<img src=x')"));
   assert.ok(!await evaluate('Boolean(window.__injected)'));
   const createdId = await evaluate("[...document.querySelectorAll('.account-card')].find(card => card.querySelector('.account-name').textContent==='审查示例').dataset.accountId");
   await evaluate(`document.querySelector('[data-action=edit][data-id="${createdId}"]').click(); document.getElementById('form-name').value='修改后的示例'; document.getElementById('account-form').requestSubmit()`);
+  await until(() => evaluate("!document.getElementById('account-dialog').open"), 'edited account dialog to close');
   assert.ok(await evaluate("document.getElementById('account-grid').textContent.includes('修改后的示例')"));
   passed('add/edit dialogs work, focus is set and account text is escaped');
 
-  await send('Page.reload');
-  await until(() => evaluate("document.querySelectorAll('.account-card').length === 7"), 'saved mock account reload');
+  await reloadUi("document.querySelectorAll('.account-card').length === 7", 'saved mock account reload');
   assert.ok(await evaluate("document.getElementById('account-grid').textContent.includes('修改后的示例')"));
   passed('mock account changes survive a page reload');
 
   await evaluate(`document.querySelector('[data-action=delete][data-id="${createdId}"]').click()`);
   assert.ok(await evaluate("document.getElementById('info-dialog').open"));
   await evaluate("document.querySelector('#info-dialog [data-action=close-dialog]').click()");
+  await until(() => evaluate("!document.getElementById('info-dialog').open"), 'cancelled deletion dialog to close');
   assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 7);
   await evaluate(`document.querySelector('[data-action=delete][data-id="${createdId}"]').click(); document.querySelector('[data-action=confirm]').click()`);
+  await until(() => evaluate("!document.getElementById('info-dialog').open"), 'confirmed deletion dialog to close');
   assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 6);
   passed('deletion requires confirmation and cancel preserves the account');
 
@@ -163,8 +177,7 @@ try {
   await evaluate("document.querySelector('[data-action=select-account][data-id=\"demo-01\"]').click()");
   assert.ok(await evaluate("document.getElementById('current-account').textContent.includes('日常灵感')"));
   await screenshot('03-workspace.png');
-  await send('Page.reload');
-  await until(() => evaluate("document.getElementById('current-account')?.textContent.includes('日常灵感') && !document.getElementById('page-workspace').hidden"), 'saved selection');
+  await reloadUi("document.getElementById('current-account')?.textContent.includes('日常灵感') && !document.getElementById('page-workspace').hidden", 'saved selection');
   passed('workspace opens the correct account and remembers mock selection');
 
   await selectPage('downloads');
@@ -174,7 +187,9 @@ try {
   assert.ok(await evaluate("document.getElementById('account-grid').classList.contains('compact')"));
   await screenshot('04-settings.png');
   themeScreenshots.push(...await runBrowserThemeChecks({ evaluate, send, until, screenshot, selectPage, assertNoOverflow, passed }));
+  const motionFailures = await runBrowserMotionChecks({ evaluate, send, until, selectPage, passed });
   await evaluate("document.querySelector('[data-action=reset]').click(); document.querySelector('[data-action=confirm]').click()");
+  await until(() => evaluate("!document.getElementById('info-dialog').open"), 'reset confirmation dialog to close');
   assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 6);
   assert.ok(!await evaluate("document.getElementById('account-grid').classList.contains('compact')"));
   passed('downloads are explicitly unconnected; density and reset work');
@@ -192,11 +207,12 @@ try {
   assert.ok(await evaluate("document.getElementById('info-dialog').textContent.includes('尚未实现')"));
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  assert.ok(!await evaluate("document.getElementById('info-dialog').open"));
+  await until(() => evaluate("!document.getElementById('info-dialog').open"), 'Escape to finish closing the about dialog');
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: '/', code: 'Slash', windowsVirtualKeyCode: 191 });
   assert.equal(await evaluate('document.activeElement.id'), 'account-search');
   passed('about dialog explains scope; Escape and search keyboard shortcut work');
   await checkDesktopThemeStorageIsolation({ evaluate, send, until, passed });
+  await runDesktopMotionChecks({ evaluate, send, until, passed });
   await send('Page.navigate', { url: new URL('../index.html', import.meta.url).href });
   await until(() => evaluate("document.readyState === 'complete' && document.querySelectorAll('.account-card').length === 6"), 'direct file preview');
   await evaluate("document.querySelector('[data-action=filter][data-group=工作]').click()");
@@ -205,7 +221,8 @@ try {
   assert.deepEqual(errors, []);
   assert.deepEqual(externalRequests, []);
   passed('no browser runtime/console errors and no external HTTP requests');
-  await writeFile(path.join(artifacts, 'browser-checks.json'), JSON.stringify({ result: 'passed', checks, errors, externalRequests, screenshots: ['01-overview.png', '02-list.png', '03-workspace.png', '04-settings.png', '05-mobile.png', ...themeScreenshots] }, null, 2));
+  await writeFile(path.join(artifacts, 'browser-checks.json'), JSON.stringify({ result: motionFailures.length ? 'failed' : 'passed', checks, errors, externalRequests, motionFailures, screenshots: ['01-overview.png', '02-list.png', '03-workspace.png', '04-settings.png', '05-mobile.png', ...themeScreenshots] }, null, 2));
+  assert.deepEqual(motionFailures, [], 'browser motion regressions (full evidence: artifacts/browser-checks.json)');
   console.log(`\n${checks.length} browser checks passed. Screenshots: artifacts/`);
 } finally {
   for (const entry of pending.values()) { clearTimeout(entry.timeout); entry.reject(new Error('Browser test closing')); }

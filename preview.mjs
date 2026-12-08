@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const host = '127.0.0.1';
 const port = Number(process.env.PORT || 4173);
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
-const publicFiles = new Set(['index.html', 'styles.css', 'themes.css', 'themes.js', 'model.js', 'app.js']);
+const publicFiles = new Set(['index.html', 'styles.css', 'themes.css', 'themes.js', 'motion.css', 'motion.js', 'model.js', 'app.js']);
 const server = http.createServer(async (request, response) => {
   try {
     if (!['GET', 'HEAD'].includes(request.method)) { response.writeHead(405, { Allow: 'GET, HEAD' }); response.end(); return; }

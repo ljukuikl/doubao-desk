@@ -1,0 +1,69 @@
+/* Motion is paint/compositor-only. Do not tween native-view or shell geometry. */
+:root {
+  --motion-fast: 140ms;
+  --motion-normal: 180ms;
+  --motion-theme: 220ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.nav-item,
+.button,
+.icon-button,
+.filter-tab,
+.rail-account,
+.theme-option,
+.text-button,
+.open-account {
+  transition: background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-normal) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.account-card {
+  transition: border-color var(--motion-normal) var(--motion-ease),
+    box-shadow var(--motion-normal) var(--motion-ease),
+    transform var(--motion-normal) var(--motion-ease);
+}
+.account-card:hover { transform: translateY(-1px); }
+.button:active:not(:disabled), .icon-button:active:not(:disabled) { transform: translateY(1px); }
+
+.card-menu[open] .menu-content { animation: desk-menu-in var(--motion-fast) var(--motion-ease) both; }
+.toast:not([hidden]) { animation: desk-toast-in var(--motion-normal) var(--motion-ease) both; }
+.dialog[open]::backdrop { animation: desk-backdrop-in var(--motion-normal) var(--motion-ease) both; }
+.dialog.is-closing::backdrop { animation: desk-backdrop-out 120ms var(--motion-ease) both; }
+.dialog.is-closing { pointer-events: none; }
+
+html.theme-transitioning,
+html.theme-transitioning :is(body, .sidebar, .topbar, .brand-mark span, .nav-item,
+  .nav-count, .nav-separator, .prototype-badge, .account-card, .avatar,
+  .button, .icon-button, .text-button, .filter-tab, .search-field,
+  .search-field input, .search-field kbd, .group-tag, .open-account,
+  .account-status, .status-dot, .view-switch, .density-switch,
+  .settings-card, .stat-icon, .subtle-badge, .theme-option, .theme-option-copy,
+  .theme-save-status, .menu-content, .dialog, .form-field > input,
+  .form-field > select, .form-field > textarea, .empty-panel, .download-item,
+  .web-toolbar, .web-canvas, .account-rail, .rail-account,
+  #workspace-account-select, .workspace-fallback, .toast) {
+  transition: background-color var(--motion-theme) var(--motion-ease),
+    color var(--motion-theme) var(--motion-ease),
+    border-color var(--motion-theme) var(--motion-ease),
+    box-shadow var(--motion-theme) var(--motion-ease);
+}
+
+@keyframes desk-menu-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes desk-toast-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes desk-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes desk-backdrop-out { from { opacity: 1; } to { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, *::backdrop {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

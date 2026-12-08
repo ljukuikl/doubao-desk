@@ -84,6 +84,8 @@ async function verify(executable, label) {
     assert.equal(path.resolve(snapshot.app.dataPath).toLocaleLowerCase(), path.resolve(data).toLocaleLowerCase());
     assert.equal(snapshot.state.accounts.length, 0);
     assert.equal(await evaluate('typeof require'), 'undefined');
+    assert.equal(await evaluate('typeof window.DeskMotion?.createMotion'), 'function');
+    assert.ok(await evaluate("[...document.styleSheets].some(sheet => sheet.href?.endsWith('/motion.css'))"));
     assert.equal(snapshot.app.theme, 'cream');
     assert.equal(await evaluate('window.DeskThemes.THEMES.length'), 5);
     await evaluate("location.hash='settings'");
@@ -91,7 +93,7 @@ async function verify(executable, label) {
     const themes = await evaluate('window.DeskThemes.THEMES');
     for (const theme of themes) {
       await evaluate(`document.querySelector('input[name="desk-theme"][value="${theme.id}"]').click()`);
-      await until(() => evaluate(`document.documentElement.dataset.theme === '${theme.id}' && !document.getElementById('theme-picker').disabled`), `packaged theme ${theme.id}`);
+      await until(() => evaluate(`document.documentElement.dataset.theme === '${theme.id}' && !document.getElementById('theme-picker').disabled && !document.documentElement.classList.contains('theme-transitioning')`), `packaged theme ${theme.id}`);
       const actual = await evaluate('({background:getComputedStyle(document.body).backgroundColor,scheme:getComputedStyle(document.documentElement).colorScheme,checked:document.querySelector("input[name=desk-theme]:checked").value})');
       const rgb = theme.bg.slice(1).match(/../g).map(value => parseInt(value, 16));
       assert.equal(actual.background, `rgb(${rgb.join(', ')})`);

@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { waitForMotion } = require('./motion-desktop.cjs');
 
 // Runs in the desktop shell renderer, not in a replacement browser/mock UI.
 function readLayout() {
@@ -54,10 +55,10 @@ exports.run = async function ({ app, window, controller, store, artifacts, ui, u
   const report = { result: 'running', phase: 'layout', checks: [], measurements: {}, screenshots: {}, errors: [], electron: process.versions.electron };
   const files = ['layout-overview-empty.png', 'layout-overview.png', 'layout-workspace.png', 'layout-workspace-narrow.png', 'layout-downloads.png', 'layout-settings.png', 'layout-settings-narrow.png', 'layout-settings-light.png', 'layout-settings-dark.png'];
   const record = name => { report.checks.push(name); if (passed) passed(name); else console.log(`PASS layout: ${name}`); };
-  const measure = () => ui(`return (${readLayout.toString()})();`);
-  const settle = async () => {
-    await ui('await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));');
-    await delay(220);
+  const settle = () => waitForMotion(ui, until);
+  const measure = async () => {
+    await settle();
+    return ui(`return (${readLayout.toString()})();`);
   };
   const nativeState = () => ({
     selectedAccountId: store.state.selectedAccountId, activeId: controller.activeId,
@@ -82,6 +83,7 @@ exports.run = async function ({ app, window, controller, store, artifacts, ui, u
     if (vertical) assert.ok(Math.abs(metrics.viewport.scrollY) <= 1, 'Workspace has scrolled vertically');
   };
   const click = async selector => {
+    await settle(); // A 4px page entry offset is not a stable click coordinate.
     const point = await ui(`
       const element = document.querySelector(${JSON.stringify(selector)});
       if (!element || element.disabled) throw new Error('Missing/disabled click target: ' + ${JSON.stringify(selector)});
@@ -99,6 +101,7 @@ exports.run = async function ({ app, window, controller, store, artifacts, ui, u
   const navigate = async page => {
     await click(`.nav-item[data-page="${page}"]`);
     await until(() => ui(`return document.body.dataset.page === ${JSON.stringify(page)} && !document.getElementById('page-' + ${JSON.stringify(page)}).hidden;`), `${page} desktop navigation/dataset`);
+    await settle();
     if (page !== 'workspace') await until(() => { allHidden(page); return true; }, `native views hidden on ${page}`);
   };
   const resize = async (width, height) => {
@@ -244,6 +247,7 @@ exports.run = async function ({ app, window, controller, store, artifacts, ui, u
     await until(() => ui("return document.getElementById('account-dialog').open"), 'empty overview create dialog');
     allHidden('empty overview create dialog');
     await click('#account-dialog [data-action="close-dialog"]');
+    await until(() => ui("return !document.getElementById('account-dialog').open"), 'empty overview dialog exit completed');
     assert.equal(store.state.accounts.length, 0, 'Opening/cancelling a creation prompt must not create records');
     record('empty desktop overview hides redundant sections and keeps a compact working create prompt');
 
@@ -343,6 +347,7 @@ exports.run = async function ({ app, window, controller, store, artifacts, ui, u
     allHidden('dialog after narrow resize');
     report.measurements['dialog-narrow'] = { metrics: await measure(), native: nativeState() };
     await click('#account-dialog [data-action="close-dialog"]');
+    await until(() => ui("return !document.getElementById('account-dialog').open"), 'narrow workspace dialog exit completed');
     await workspace('workspace-narrow-expanded-after-dialog', accountIds[2], true);
     assert.equal(store.state.accounts.length, 3, 'Cancelling the dialog changed account records');
     record('dialogs hide every native view even during queued account switching/resizing, then restore the selected view with current bounds');

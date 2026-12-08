@@ -1,6 +1,6 @@
 {
   "name": "doubao-desk",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "多主题豆包多账号桌面工作台",
   "author": "Doubao Desk Project",
@@ -12,11 +12,11 @@
   "scripts": {
     "start": "node desktop/launch.cjs",
     "preview": "node preview.mjs",
-    "test": "node --test tests/model.test.cjs tests/desktop-core.test.cjs tests/themes.test.cjs tests/release-cleanup.test.cjs",
+    "test": "node --test tests/model.test.cjs tests/desktop-core.test.cjs tests/themes.test.cjs tests/motion.test.cjs tests/release-cleanup.test.cjs",
     "test:browser": "node tests/browser-smoke.mjs",
     "test:desktop": "node tests/electron-smoke.mjs",
     "test:package": "node tests/package-smoke.mjs",
-    "check": "node --check app.js && node --check model.js && node --check themes.js && node --check preview.mjs && node --check desktop/main.cjs && node --check desktop/core.cjs && node --check desktop/preload.cjs && node --check build/prune-releases.cjs",
+    "check": "node --check app.js && node --check model.js && node --check themes.js && node --check motion.js && node --check preview.mjs && node --check desktop/main.cjs && node --check desktop/core.cjs && node --check desktop/preload.cjs && node --check build/prune-releases.cjs",
     "icon": "node build/make-icon.cjs",
     "setup:runtime": "node build/install-electron.cjs",
     "pack": "npm run icon && electron-builder --win --x64 --dir",
@@ -37,7 +37,7 @@
     "compression": "normal",
     "electronDist": "node_modules/electron/dist",
     "directories": { "output": "release", "buildResources": "build" },
-    "files": ["index.html", "styles.css", "themes.css", "themes.js", "app.js", "model.js", "desktop/**/*.cjs", "build/icon.ico", "package.json"],
+    "files": ["index.html", "styles.css", "themes.css", "themes.js", "motion.css", "motion.js", "app.js", "model.js", "desktop/**/*.cjs", "build/icon.ico", "package.json"],
     "win": {
       "icon": "build/icon.ico",
       "executableName": "DoubaoDesk",

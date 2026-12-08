@@ -5,13 +5,18 @@
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
   const T = window.DeskThemes;
+  const motion = window.DeskMotion.createMotion(window, document);
+  window.addEventListener('beforeunload', () => motion.dispose(), { once: true });
   const themePicker = $('theme-picker');
   let currentTheme = T.normalizeTheme(document.documentElement.dataset.theme);
   let themeSaving = false;
   let themeReady = !window.doubaoDesktop;
   $('theme-options').innerHTML = T.THEMES.map(theme => `<label class="theme-option" data-theme-option="${theme.id}"><input type="radio" name="desk-theme" value="${theme.id}" aria-describedby="theme-description-${theme.id}"><span class="theme-swatch theme-swatch-${theme.id}" aria-hidden="true"><i></i><b></b></span><span class="theme-option-copy"><strong>${esc(theme.name)}</strong><small id="theme-description-${theme.id}">${esc(theme.description)}</small></span></label>`).join('');
   function renderTheme(value) {
-    currentTheme = T.applyTheme(value);
+    const nextTheme = T.normalizeTheme(value);
+    const apply = () => { currentTheme = T.applyTheme(nextTheme); };
+    if (nextTheme !== currentTheme && themeReady && themeSaving) motion.changeTheme(apply);
+    else apply();
     $('current-theme-label').textContent = T.getTheme(currentTheme).name;
     themePicker.querySelectorAll('input[name="desk-theme"]').forEach(input => { input.checked = input.value === currentTheme; });
     themePicker.disabled = !themeReady || themeSaving;
@@ -124,6 +129,7 @@
     });
     $('breadcrumb').textContent = pageNames[page];
     document.title = `${pageNames[page]} · 豆包工作台原型`;
+    motion.page($(`page-${page}`));
   }
   function openAccountDialog(id) {
     document.querySelectorAll('.card-menu[open]').forEach(menu => menu.removeAttribute('open'));
@@ -136,7 +142,7 @@
     $('form-status').value = account?.status ?? 'ready';
     $('form-note').value = account?.note ?? '';
     $('account-dialog-title').textContent = account ? '编辑演示账号' : '新建演示账号';
-    $('account-dialog').showModal();
+    motion.openDialog($('account-dialog'));
     $('form-name').focus();
   }
   function showInfo(title, body, action) {
@@ -144,7 +150,7 @@
     $('info-title').textContent = title;
     $('info-body').innerHTML = body;
     $('info-actions').innerHTML = action ? '<button class="button button-secondary" data-action="close-dialog">取消</button><button class="button button-primary" data-action="confirm">确认</button>' : '<button class="button button-primary" data-action="close-dialog">知道了</button>';
-    $('info-dialog').showModal();
+    motion.openDialog($('info-dialog'));
   }
   function showAbout() {
     showInfo('把界面先做好，再连接真实能力', '<p><strong>五种主题 · 可随时切换。</strong>这是本地交互原型，非豆包官方产品。</p><h3>现在可以体验</h3><ul><li>账号卡片 / 列表、搜索、分组筛选与置顶。</li><li>添加、编辑、移除演示账号，以及工作台账号切换。</li><li>浏览器本地保存、主题和卡片密度切换。</li></ul><h3>尚未实现</h3><p>真实账号登录、独立浏览器会话、豆包网页加载、上传下载、EXE 打包。界面中的状态均为演示，不代表已登录。</p><p>所有资源随页面提供，不需要外部字体或 CDN。</p>');
@@ -153,6 +159,7 @@
   document.addEventListener('click', event => {
     const target = event.target.closest('[data-action]');
     if (!target) { document.querySelectorAll('.card-menu[open]').forEach(menu => { if (!menu.contains(event.target)) menu.removeAttribute('open'); }); return; }
+    if (target.closest('dialog.is-closing')) return;
     const { action, id } = target.dataset;
     const account = state.accounts.find(a => a.id === id);
     switch (action) {
@@ -161,10 +168,10 @@
       case 'pin': if (account) { state = M.upsertAccount(state, { ...account, pinned: !account.pinned }); save(); render(); } break;
       case 'open':
       case 'select-account': if (account) { state = { ...state, selectedAccountId: id }; save(); renderWorkspace(); if (action === 'open') location.hash = 'workspace'; } break;
-      case 'filter': activeGroup = target.dataset.group; renderFilters(); renderCards(); break;
-      case 'clear-filter': activeGroup = '全部'; query = ''; $('account-search').value = ''; renderFilters(); renderCards(); break;
-      case 'view-grid': listView = false; renderCards(); break;
-      case 'view-list': listView = true; renderCards(); break;
+      case 'filter': activeGroup = target.dataset.group; renderFilters(); renderCards(); motion.refresh($('account-grid')); break;
+      case 'clear-filter': activeGroup = '全部'; query = ''; $('account-search').value = ''; renderFilters(); renderCards(); motion.refresh($('account-grid')); break;
+      case 'view-grid': listView = false; renderCards(); motion.refresh($('account-grid')); break;
+      case 'view-list': listView = true; renderCards(); motion.refresh($('account-grid')); break;
       case 'go-workspace': location.hash = 'workspace'; break;
       case 'density-comfortable':
       case 'density-compact': state = { ...state, density: action.replace('density-', '') }; save(); render(); toast('卡片密度已更新，可回账号总览查看。'); break;
@@ -173,13 +180,14 @@
         if (account) showInfo('移除这个演示账号？', `<p>将移除「${esc(account.name)}」的原型资料。</p><p>这里只操作演示数据，不会退出、注销或删除任何真实豆包账号。</p>`, () => { state = M.removeAccount(state, id); save(); render(); toast('演示账号已移除。'); });
         break;
       case 'reset': showInfo('恢复最初的演示数据？', '<p>你添加和修改的演示账号将被清除，恢复为最初的六个示例；卡片密度也会恢复。</p><p>此操作不影响任何真实豆包账号。</p>', () => { state = M.createInitialState(); query = ''; activeGroup = '全部'; $('account-search').value = ''; save(); render(); toast('已恢复初始演示。'); }); break;
-      case 'confirm': { const callback = confirmation; confirmation = null; $('info-dialog').close(); if (callback) callback(); break; }
-      case 'close-dialog': target.closest('dialog')?.close(); confirmation = null; break;
+      case 'confirm': { const callback = confirmation; confirmation = null; motion.closeDialog($('info-dialog')); if (callback) callback(); break; }
+      case 'close-dialog': motion.closeDialog(target.closest('dialog')); confirmation = null; break;
     }
   });
   $('account-search').addEventListener('input', event => { query = event.target.value; renderCards(); });
   $('account-form').addEventListener('submit', event => {
     event.preventDefault();
+    if ($('account-dialog').classList.contains('is-closing')) return;
     const name = $('form-name').value.trim();
     if (!name) { $('form-error').textContent = '账号名称不能只包含空格。'; $('form-name').focus(); return; }
     const old = state.accounts.find(a => a.id === $('edit-id').value);
@@ -187,7 +195,7 @@
     try {
       state = M.upsertAccount(state, { id, name, group: $('form-group').value, note: $('form-note').value, status: $('form-status').value, color: old?.color ?? M.COLORS[state.accounts.length % M.COLORS.length], pinned: old?.pinned ?? false });
       if (!old) { query = ''; activeGroup = '全部'; $('account-search').value = ''; }
-      save(); render(); $('account-dialog').close(); toast(old ? '演示账号已更新。' : '演示账号已创建，尚未连接真实登录。');
+      save(); render(); motion.closeDialog($('account-dialog')); toast(old ? '演示账号已更新。' : '演示账号已创建，尚未连接真实登录。');
     } catch (error) { $('form-error').textContent = error.message; }
   });
   document.addEventListener('keydown', event => {
@@ -195,6 +203,10 @@
     if (event.key === 'Escape') document.querySelectorAll('.card-menu[open]').forEach(menu => menu.removeAttribute('open'));
   });
   $('info-dialog').addEventListener('close', () => { confirmation = null; });
+  document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    motion.closeDialog(dialog);
+  }));
   window.addEventListener('hashchange', navigate);
   render(); navigate();
 
@@ -317,7 +329,7 @@
         // Wait for hiding (including any earlier show IPC) before entering top layer.
         await requestWorkspace(null, true);
         if (disposed) return false;
-        dialog.showModal();
+        motion.openDialog(dialog);
         return true;
       } finally { modalPending = false; scheduleWorkspace(); }
     }
@@ -435,6 +447,7 @@
       });
       $('breadcrumb').textContent = pages[page];
       document.title = `${pages[page]} · 豆包工作台`;
+      motion.page($(`page-${page}`));
       if (page !== 'workspace') requestWorkspace(null).catch(report);
       scheduleWorkspace();
     }
@@ -515,10 +528,10 @@
             $('account-rail-toggle').title = accountRailVisible ? '收起账号列表' : '展开账号列表';
             scheduleWorkspace();
             break;
-          case 'filter': group = target.dataset.group; renderDesktopFilters(); renderDesktopCards(); break;
-          case 'clear-filter': group = '全部'; search = ''; $('account-search').value = ''; renderDesktopFilters(); renderDesktopCards(); break;
-          case 'view-grid': useList = false; renderDesktopCards(); break;
-          case 'view-list': useList = true; renderDesktopCards(); break;
+          case 'filter': group = target.dataset.group; renderDesktopFilters(); renderDesktopCards(); motion.refresh($('account-grid')); break;
+          case 'clear-filter': group = '全部'; search = ''; $('account-search').value = ''; renderDesktopFilters(); renderDesktopCards(); motion.refresh($('account-grid')); break;
+          case 'view-grid': useList = false; renderDesktopCards(); motion.refresh($('account-grid')); break;
+          case 'view-list': useList = true; renderDesktopCards(); motion.refresh($('account-grid')); break;
           case 'go-workspace': location.hash = 'workspace'; break;
           case 'density-comfortable':
           case 'density-compact': if (ready) { await persist('setDensity', action.replace('density-', '')); notify('卡片密度已更新。'); } break;
@@ -551,18 +564,18 @@
               const callback = confirmAction;
               confirming = true;
               target.disabled = true;
-              try { await callback(); confirmAction = null; $('info-dialog').close(); }
+              try { await callback(); confirmAction = null; await motion.closeDialog($('info-dialog')); }
               finally { confirming = false; target.disabled = false; }
             }
             break;
           case 'close-dialog':
-            if (!saving && !confirming) { target.closest('dialog')?.close(); confirmAction = null; }
+            if (!saving && !confirming) { await motion.closeDialog(target.closest('dialog')); confirmAction = null; }
             break;
         }
       } finally { pending.delete(key); }
     }
     async function submitDesktopAccount() {
-      if (saving || !ready) return;
+      if (saving || !ready || $('account-dialog').classList.contains('is-closing')) return;
       const name = $('form-name').value.trim();
       if (!name) { $('form-error').textContent = '账号名称不能只包含空格。'; $('form-name').focus(); return; }
       const editId = $('edit-id').value;
@@ -579,7 +592,7 @@
           await persist('createAccount', fields);
           group = '全部'; search = ''; $('account-search').value = ''; renderDesktopFilters(); renderDesktopCards();
         }
-        $('account-dialog').close();
+        await motion.closeDialog($('account-dialog'));
         notify(old ? '账号资料已更新。' : '账号已新建，独立空间已准备。请打开账号并在网页内登录。');
       } catch (error) { $('form-error').textContent = error?.message || '保存失败，请重试。'; report(error); }
       finally { saving = false; button.disabled = false; }
@@ -631,6 +644,7 @@
     document.addEventListener('click', event => {
       const target = event.target.closest('[data-action]');
       if (!target) { document.querySelectorAll('.card-menu[open]').forEach(menu => { if (!menu.contains(event.target)) menu.removeAttribute('open'); }); return; }
+      if (target.closest('dialog.is-closing')) return;
       if (!target.disabled) handleDesktopAction(target).catch(report);
     });
     $('account-search').addEventListener('input', event => { search = event.target.value; renderDesktopCards(); });
@@ -647,7 +661,10 @@
     });
     dialogs.forEach(dialog => {
       dialogObserver.observe(dialog, { attributes: true, attributeFilter: ['open'] });
-      dialog.addEventListener('cancel', event => { if (saving || confirming) event.preventDefault(); });
+      dialog.addEventListener('cancel', event => {
+        event.preventDefault();
+        if (!saving && !confirming) motion.closeDialog(dialog);
+      });
       dialog.addEventListener('close', () => { if (dialog.id === 'info-dialog') confirmAction = null; scheduleWorkspace(); });
     });
     const resizeObserver = new ResizeObserver(scheduleWorkspace);
