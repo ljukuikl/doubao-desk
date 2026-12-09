@@ -83,7 +83,7 @@ exports.run = async function ({ app, window, controller, store, artifacts, ui, u
     if (vertical) assert.ok(Math.abs(metrics.viewport.scrollY) <= 1, 'Workspace has scrolled vertically');
   };
   const click = async selector => {
-    await settle(); // A 4px page entry offset is not a stable click coordinate.
+    await settle(); // Keep screenshots and clicks on fully painted page content.
     const point = await ui(`
       const element = document.querySelector(${JSON.stringify(selector)});
       if (!element || element.disabled) throw new Error('Missing/disabled click target: ' + ${JSON.stringify(selector)});

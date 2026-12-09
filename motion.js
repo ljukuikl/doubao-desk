@@ -6,7 +6,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
   const EASING = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
-  const DURATIONS = Object.freeze({ page: 180, refresh: 140, open: 180, close: 120, theme: 220 });
+  const DURATIONS = Object.freeze({ page: 160, refresh: 140, open: 180, close: 120, theme: 220 });
 
   function createMotion(win, doc = win.document) {
     const media = win.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -46,9 +46,9 @@
       // Native WebContentsView is not a DOM layer. Never animate its canvas or
       // any ancestor: their final bounds must be available to IPC immediately.
       if (doc.body.classList.contains('desktop-mode') && element.id === 'page-workspace') {
-        play(element.querySelector('.web-toolbar'), [{ opacity: 0.82 }, { opacity: 1 }], DURATIONS.page);
+        play(element.querySelector('.web-toolbar'), [{ opacity: 0.9 }, { opacity: 1 }], DURATIONS.page);
       } else {
-        play(element, [{ opacity: 0.72, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], DURATIONS.page);
+        play(element, [{ opacity: 0.9 }, { opacity: 1 }], DURATIONS.page);
       }
     }
     function refresh(element) {

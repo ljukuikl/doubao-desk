@@ -208,7 +208,7 @@ exports.run = async function ({ app, window, controller, store, ui, until, works
     }
 
     // Do not settle between these routes: exercise cancellation/stale show IPC
-    // while the 180ms page/toolbar entry animations are still in flight.
+    // while the 160ms page/toolbar entry animations are still in flight.
     for (const id of accountIds) {
       await ui(`const select = document.getElementById('workspace-account-select'); select.value = ${JSON.stringify(id)}; select.dispatchEvent(new Event('change', {bubbles:true}));`);
       await until(() => selectedOnly(id), `rapid navigation selected loaded account ${id}`);

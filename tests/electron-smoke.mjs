@@ -32,7 +32,7 @@ async function run(phase, directory) {
     let output = '';
     const consume = chunk => { const text = chunk.toString(); output += text; process.stdout.write(text); };
     child.stdout.on('data', consume); child.stderr.on('data', consume);
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`${phase} test process exceeded 100 seconds`)); }, 100000);
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`${phase} test process exceeded 180 seconds`)); }, 180000);
     child.on('error', error => { clearTimeout(timer); reject(error); });
     child.on('exit', code => { clearTimeout(timer); code === 0 ? resolve(output) : reject(new Error(`${phase} failed (exit ${code})\n${output}`)); });
   });

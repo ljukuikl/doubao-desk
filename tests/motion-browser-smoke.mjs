@@ -65,6 +65,11 @@ function assertFade(animations, label) {
   }), `${label}: fade from a lower opacity to 1`);
 }
 
+function assertOpacityOnly(animations, label) {
+  assert.ok(animations.every(animation => animation.frames.every(frame => frame.transform === null || frame.transform === 'none')),
+    `${label}: opacity-only motion must not move or scale the page`);
+}
+
 function assertClean(states, label) {
   for (const [index, state] of states.entries()) {
     assert.deepEqual(state.animations, [], `${label}/${index}: no retained or accumulating animations`);
@@ -235,13 +240,17 @@ export async function runBrowserMotionChecks(context) {
     await settle('.page, #account-grid', 'motion baseline');
     for (const target of ['downloads', 'settings', 'overview', 'workspace', 'overview']) {
       const result = await pageTransition(target);
-      assertBounded(result.first.animations, 180, `${target} page entrance`);
+      assertBounded(result.first.animations, 160, `${target} page entrance`);
       assertFade(result.first.animations, `${target} page entrance`);
-      assert.ok(result.first.animations.some(animation => animation.frames.some(frame => Math.abs(frame.y - 4) < 0.5) && Math.abs(animation.frames.at(-1).y) < 0.5), `${target}: a gentle 4px vertical entrance`);
+      assertOpacityOnly(result.first.animations, `${target} page entrance`);
+      assert.ok(result.first.animations.some(animation => {
+        const opacity = animation.frames.filter(frame => frame.opacity !== null).map(frame => Number(frame.opacity));
+        return opacity.length >= 2 && Math.abs(opacity[0] - 0.9) < 0.01 && opacity.at(-1) === 1;
+      }), `${target}: use a restrained 0.9-to-1 fade`);
       assertLayout(result.samples, `page-${target}`, `${target} entrance`);
       assertClean(result.final, `${target} settled`);
     }
-    passed('page entrances are finite ~180ms fades/4px slides and leave no transform/opacity residue at 390px');
+    passed('page entrances are restrained 160ms opacity-only fades and leave no residue at 390px');
 
     const rapid = await evaluate(`(async () => {
       const read = ${INSPECT}; const layout = ${LAYOUT}; const steps = [];
@@ -450,7 +459,7 @@ export async function runBrowserMotionChecks(context) {
       const read = ${INSPECT}; const changed = new Promise(resolve => addEventListener('hashchange', resolve, { once: true }));
       location.hash = 'downloads'; await changed; return read(document.getElementById('page-downloads'));
     })()`);
-    assertBounded(activePage.animations, 180, 'page before live reduction');
+    assertBounded(activePage.animations, 160, 'page before live reduction');
     await reduced(true);
     assertClean(await settle('.page', 'live reduction cancels page motion'), 'live reduced page');
     await noReducedMotion('live reduction');
@@ -482,7 +491,7 @@ export async function runBrowserMotionChecks(context) {
     // Turning the preference off must also be observed without reloading.
     await reduced(false);
     const resumed = await pageTransition('overview');
-    assertBounded(resumed.first.animations, 180, 'motion resumes live');
+    assertBounded(resumed.first.animations, 160, 'motion resumes live');
     assertClean(resumed.final, 'motion resumed');
     await clickRead(`document.querySelector(${JSON.stringify(opener)}).click();`, '#account-dialog');
     await settle('#account-dialog', 'live-reduced exit setup');
@@ -542,9 +551,9 @@ export async function runDesktopMotionChecks({ evaluate, send, until, passed }) 
     })()`);
     assert.deepEqual(result.transformed, [], 'native workspace canvas and every ancestor must remain untransformed throughout the entrance');
     assert.deepEqual(result.ancestorAnimations, [], 'native canvas and its ancestors must have no opacity or other animation either');
-    assertBounded(result.entrance.animations, 180, 'desktop toolbar entrance');
+    assertBounded(result.entrance.animations, 160, 'desktop toolbar entrance');
     assertFade(result.entrance.animations, 'desktop toolbar entrance');
-    assert.ok(result.entrance.animations.every(animation => animation.frames.every(frame => frame.transform === null || frame.transform === 'none')), 'desktop workspace animates only toolbar opacity');
+    assertOpacityOnly(result.entrance.animations, 'desktop toolbar entrance');
     assertLayout(result.samples, 'page-workspace', 'desktop workspace entrance');
     assertClean(result.final, 'desktop workspace settled');
     passed('desktop workspace/canvas ancestors never transform during navigation and retain a single non-overflowing page at 390px');

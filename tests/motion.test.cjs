@@ -66,6 +66,8 @@ test('first navigation and same-page navigation do not animate; switching cancel
   assert.equal(first.animations.length, 0);
   f.controller.page(second);
   assert.equal(second.animations.length, 1);
+  assert.equal(second.animations[0].options.duration, 160);
+  assert.deepEqual(second.animations[0].frames, [{ opacity: 0.9 }, { opacity: 1 }]);
   f.controller.page(second);
   assert.equal(second.animations.length, 1);
   f.controller.page(third);
@@ -81,7 +83,8 @@ test('desktop workspace animates only toolbar opacity, never the native canvas o
   f.controller.page(first); f.controller.page(workspace);
   assert.equal(workspace.animations.length, 0);
   assert.equal(toolbar.animations.length, 1);
-  assert.deepEqual(toolbar.animations[0].frames, [{ opacity: 0.82 }, { opacity: 1 }]);
+  assert.equal(toolbar.animations[0].options.duration, 160);
+  assert.deepEqual(toolbar.animations[0].frames, [{ opacity: 0.9 }, { opacity: 1 }]);
   f.controller.dispose();
 });
 
