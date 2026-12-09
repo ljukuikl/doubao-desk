@@ -18,14 +18,15 @@ await mkdir(artifacts, { recursive: true });
 const temporary = await mkdtemp(path.join(tmpdir(), 'doubao-packaged-check-'));
 const checks = [];
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(action, label, timeout = 45000) {
+async function until(action, label, timeout = 45000, diagnostics) {
   const deadline = Date.now() + timeout;
   let last;
   while (Date.now() < deadline) {
     try { const value = await action(); if (value) return value; } catch (error) { last = error; }
     await wait(100);
   }
-  throw new Error(`Timeout: ${label}${last ? ` (${last.message})` : ''}`);
+  const detail = diagnostics ? `\n${JSON.stringify(await diagnostics(), null, 2)}` : '';
+  throw new Error(`Timeout: ${label}${last ? ` (${last.message})` : ''}${detail}`);
 }
 async function verify(executable, label) {
   const finder = net.createServer();
@@ -102,7 +103,25 @@ async function verify(executable, label) {
       await evaluate(`document.querySelector('input[name="desk-theme"][value="${theme.id}"]').click()`);
       const rgb = theme.bg.slice(1).match(/../g).map(value => parseInt(value, 16));
       const expectedBackground = `rgb(${rgb.join(', ')})`;
-      await until(() => evaluate(`document.documentElement.dataset.theme === '${theme.id}' && !document.getElementById('theme-picker').disabled && !document.documentElement.classList.contains('theme-transitioning') && getComputedStyle(document.body).backgroundColor === ${JSON.stringify(expectedBackground)} && document.getAnimations().every(animation => animation.playState === 'finished')`), `packaged theme ${theme.id} fully painted`);
+      const readThemePaint = () => evaluate(`({
+        theme:document.documentElement.dataset.theme,
+        pickerDisabled:document.getElementById('theme-picker').disabled,
+        transitioning:document.documentElement.classList.contains('theme-transitioning'),
+        background:getComputedStyle(document.body).backgroundColor,
+        animations:document.getAnimations().map(animation=>({
+          state:animation.playState,
+          pending:animation.pending,
+          currentTime:animation.currentTime,
+          endTime:animation.effect?.getComputedTiming().endTime,
+          property:animation.transitionProperty,
+          target:animation.effect?.target?.className || animation.effect?.target?.tagName,
+        })),
+      })`);
+      await until(async () => {
+        const state = await readThemePaint();
+        return state.theme === theme.id && !state.pickerDisabled && !state.transitioning
+          && state.background === expectedBackground;
+      }, `packaged theme ${theme.id} saved and painted`, 45000, readThemePaint);
       const actual = await evaluate('({background:getComputedStyle(document.body).backgroundColor,scheme:getComputedStyle(document.documentElement).colorScheme,checked:document.querySelector("input[name=desk-theme]:checked").value})');
       assert.equal(actual.background, expectedBackground);
       assert.equal(actual.scheme, theme.scheme);

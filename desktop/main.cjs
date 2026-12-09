@@ -113,27 +113,31 @@ class DeskController {
     this.window.contentView.addChildView(view);
     const contents = view.webContents;
     this.configureRemote(contents, id);
+    const current = () => !this.closing && this.entries.get(id) === entry && !contents.isDestroyed();
     contents.on('did-start-navigation', (event, url, sameDocument, isMainFrame) => {
-      if ((event.isMainFrame ?? isMainFrame) && !(event.isSameDocument ?? sameDocument)) { entry.httpStatus = 0; this.status(id, { phase: 'loading', url: event.url || url, error: '' }); }
+      if (current() && (event.isMainFrame ?? isMainFrame) && !(event.isSameDocument ?? sameDocument)) { entry.httpStatus = 0; this.status(id, { phase: 'loading', url: event.url || url, error: '' }); }
     });
     contents.on('did-navigate', (_event, url, code) => {
+      if (!current()) return;
       entry.httpStatus = code;
       if (code >= 400) { view.setVisible(false); this.status(id, { phase: 'error', url, httpStatus: code, error: `网页服务器返回 HTTP ${code}。请重试或检查网络。` }); }
       else this.status(id, { url, httpStatus: code });
     });
-    const markLoaded = () => { if (entry.httpStatus >= 400 || this.runtime[id]?.phase === 'error' || !isWebUrl(contents.getURL(), this.allowLocal)) return; this.status(id, { phase: 'loaded', url: contents.getURL(), title: contents.getTitle().slice(0, 120), error: '' }); if (this.activeId === id && this.request?.visible) this.applyBounds(); };
+    const markLoaded = () => { if (!current() || entry.httpStatus >= 400 || this.runtime[id]?.phase === 'error' || !isWebUrl(contents.getURL(), this.allowLocal)) return; this.status(id, { phase: 'loaded', url: contents.getURL(), title: contents.getTitle().slice(0, 120), error: '' }); if (this.activeId === id && this.request?.visible) this.applyBounds(); };
     contents.on('dom-ready', markLoaded);
     contents.on('did-finish-load', markLoaded);
-    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (isMainFrame) this.status(id, { url }); });
-    contents.on('page-title-updated', (_event, title) => this.status(id, { title: title.slice(0, 120) }));
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (current() && isMainFrame) this.status(id, { url }); });
+    contents.on('page-title-updated', (_event, title) => { if (current()) this.status(id, { title: title.slice(0, 120) }); });
     contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
-      if (!isMainFrame || code === -3) return;
+      if (!current() || !isMainFrame || code === -3) return;
       view.setVisible(false);
       this.status(id, { phase: 'error', url, error: `页面加载失败：${description}（${code}）` });
     });
-    contents.on('render-process-gone', (_event, details) => { view.setVisible(false); this.status(id, { phase: 'error', error: `页面进程已退出：${details.reason}。请点击刷新。` }); });
+    contents.on('render-process-gone', (_event, details) => { if (!current()) return; view.setVisible(false); this.status(id, { phase: 'error', error: `页面进程已退出：${details.reason}。请点击刷新。` }); });
     this.status(id, { phase: 'loading', url: this.homeUrl, error: '' });
-    contents.loadURL(this.homeUrl).catch(error => { if (!this.closing && this.entries.has(id) && this.runtime[id]?.phase !== 'error') { view.setVisible(false); this.status(id, { phase: 'error', error: error.message }); } });
+    // Navigation events own load/error state. A loadURL promise can reject after
+    // a refresh or view replacement; its cancellation must not poison the new page.
+    contents.loadURL(this.homeUrl).catch(() => {});
     this.pruneViews(id);
     return entry;
   }
@@ -178,7 +182,7 @@ class DeskController {
     this.applyBounds();
   }
   hideWorkspace() { for (const entry of this.entries.values()) entry.view.setVisible(false); if (this.request) this.request.visible = false; }
-  reloadAccount(id) { const entry = this.ensureView(id); this.status(id, { phase: 'loading', error: '' }); if (entry.view.webContents.getURL()) entry.view.webContents.reload(); else entry.view.webContents.loadURL(this.homeUrl).catch(error => this.status(id, { phase: 'error', error: error.message })); this.applyBounds(); }
+  reloadAccount(id) { const entry = this.ensureView(id); this.status(id, { phase: 'loading', error: '' }); if (entry.view.webContents.getURL()) entry.view.webContents.reload(); else entry.view.webContents.loadURL(this.homeUrl).catch(() => {}); this.applyBounds(); }
   async openAccountWindow(id) {
     const account = this.account(id);
     const child = new BrowserWindow({ width: 1200, height: 860, minWidth: 800, minHeight: 600, title: `${account.name} · 豆包`, autoHideMenuBar: true, backgroundColor: '#ffffff', icon: path.join(ROOT, 'build', 'icon.ico'), webPreferences: this.remotePreferences(id) });
@@ -223,33 +227,40 @@ class DeskController {
   onDownload(id, event, item) {
     if (this.closing || this.busy.has(id) || !this.store.state.accounts.some(a => a.id === id)) { event.preventDefault(); return; }
     let record;
+    let target;
+    const previousDownloads = this.store.downloads;
     try {
       const account = this.store.find(id);
       const directory = path.join(this.store.downloadsPath, id);
       fs.mkdirSync(directory, { recursive: true });
-      const target = uniqueDownloadPath(directory, item.getFilename(), this.reservedDownloads);
+      target = uniqueDownloadPath(directory, item.getFilename(), this.reservedDownloads);
       this.reservedDownloads.add(target.toLocaleLowerCase());
       item.setSavePath(target);
       record = { id: `dl-${crypto.randomUUID()}`, accountId: id, accountName: account.name, filename: path.basename(target), path: target, state: 'progressing', receivedBytes: 0, totalBytes: item.getTotalBytes(), startedAt: new Date().toISOString() };
-      this.store.downloads.unshift(record);
-      this.store.downloads = this.store.downloads.slice(0, 1000);
+      this.store.downloads = [record, ...previousDownloads].slice(0, 1000);
       this.store.saveDownloads();
+    } catch (error) {
+      this.store.downloads = previousDownloads;
+      if (target) this.reservedDownloads.delete(target.toLocaleLowerCase());
+      event.preventDefault();
+      console.error('Download setup:', error.message);
+      return;
+    }
+    item.on('updated', (_event, state) => {
+      record.state = state === 'interrupted' ? 'interrupted' : 'progressing';
+      record.receivedBytes = item.getReceivedBytes();
+      record.totalBytes = item.getTotalBytes();
+      if (!this.downloadTimer) this.downloadTimer = setTimeout(() => { this.downloadTimer = null; this.publish(); }, 250);
+    });
+    item.once('done', (_event, state) => {
+      record.state = ['completed', 'cancelled', 'interrupted'].includes(state) ? state : 'interrupted';
+      record.receivedBytes = item.getReceivedBytes();
+      record.totalBytes = item.getTotalBytes();
+      this.reservedDownloads.delete(record.path.toLocaleLowerCase());
+      try { this.store.saveDownloads(); } catch (error) { console.error('Save download record:', error.message); }
       this.publish();
-      item.on('updated', (_event, state) => {
-        record.state = state === 'interrupted' ? 'interrupted' : 'progressing';
-        record.receivedBytes = item.getReceivedBytes();
-        record.totalBytes = item.getTotalBytes();
-        if (!this.downloadTimer) this.downloadTimer = setTimeout(() => { this.downloadTimer = null; this.publish(); }, 250);
-      });
-      item.once('done', (_event, state) => {
-        record.state = ['completed', 'cancelled', 'interrupted'].includes(state) ? state : 'interrupted';
-        record.receivedBytes = item.getReceivedBytes();
-        record.totalBytes = item.getTotalBytes();
-        this.reservedDownloads.delete(record.path.toLocaleLowerCase());
-        try { this.store.saveDownloads(); } catch (error) { console.error('Save download record:', error.message); }
-        this.publish();
-      });
-    } catch (error) { event.preventDefault(); console.error('Download setup:', error.message); }
+    });
+    this.publish();
   }
   flushSessions() {
     return runCleanup([...this.sessions].flatMap(([id, ses]) => [

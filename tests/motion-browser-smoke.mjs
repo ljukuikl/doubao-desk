@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 // Run by browser-smoke.mjs against the real UI, using its existing CDP session.
 // Keep observations inside the browser task/frame which starts an animation;
-// polling after a click can otherwise miss a correct 120–180ms transition.
+// polling after a click can otherwise miss a correct 240–320ms transition.
 const RADIO = '#theme-picker input[name="desk-theme"]';
 const BACKGROUNDS = {
   cream: 'rgb(250, 249, 246)', graphite: 'rgb(23, 27, 34)',
@@ -545,6 +545,7 @@ export async function runDesktopMotionChecks({ evaluate, send, until, passed }) 
       const layout = ${LAYOUT}; const read = ${INSPECT};
       const sidebar = document.querySelector('.sidebar');
       const toolbar = document.querySelector('#page-workspace .web-toolbar');
+      const breadcrumbs = document.querySelector('.breadcrumbs');
       const labels = [...document.querySelectorAll('.brand > span:last-child, .workspace-label, .local-note, .sidebar-footer > span, .main-nav .nav-item > span')];
       const mainNav = document.querySelector('.main-nav');
       const brand = document.querySelector('.brand');
@@ -554,14 +555,15 @@ export async function runDesktopMotionChecks({ evaluate, send, until, passed }) 
       location.hash = 'workspace'; await changed;
       await new Promise(resolve => {
         const ready = () => {
-          if (document.body.dataset.page === 'workspace' && document.body.classList.contains('workspace-shell-transitioning') && sidebar.getAnimations().length) resolve();
+          if (document.body.dataset.page === 'workspace' && document.body.classList.contains('workspace-shell-transitioning')
+            && document.querySelector('.breadcrumbs').getAnimations().length) resolve();
           else requestAnimationFrame(ready);
         };
         ready();
       });
       const entrance = read(toolbar); const shellEntrance = read(sidebar); const labelEntrances = labels.map(read);
-      const navEntrance = read(mainNav); const brandEntrance = read(brand); const markEntrance = read(brandMark);
-      for (let frame = 0; frame < 90; frame += 1) {
+      const navEntrance = read(mainNav); const brandEntrance = read(brand); const breadcrumbEntrance = read(breadcrumbs); const markEntrance = read(brandMark);
+      for (let frame = 0; frame < 180; frame += 1) {
         samples.push({ ...layout(), sidebarWidth: parseFloat(getComputedStyle(sidebar).width) });
         for (let element = document.querySelector('.web-canvas'); element; element = element.parentElement) {
           const style = getComputedStyle(element);
@@ -571,35 +573,37 @@ export async function runDesktopMotionChecks({ evaluate, send, until, passed }) 
           if (style.transform !== 'none' || (style.translate && style.translate !== 'none') || (style.scale && style.scale !== 'none') || (style.rotate && style.rotate !== 'none') || frames.some(keyframe => keyframe.transform && keyframe.transform !== 'none')) transformed.push(element.id || element.className || element.tagName);
         }
         await ${FRAME};
-        if (![...document.querySelectorAll('.page, #page-workspace .web-toolbar, .sidebar, .main-nav, .brand, .brand-mark, .brand > span:last-child, .workspace-label, .local-note, .sidebar-footer > span, .main-nav .nav-item > span')].some(element => element.getAnimations().length) && frame >= 1) break;
+        if (![...document.querySelectorAll('.page, #page-workspace .web-toolbar, .breadcrumbs, .sidebar, .main-nav, .brand, .brand-mark, .brand > span:last-child, .workspace-label, .local-note, .sidebar-footer > span, .main-nav .nav-item > span')].some(element => element.getAnimations().length) && frame >= 1) break;
       }
-      return { entrance, shellEntrance, labelEntrances, navEntrance, brandEntrance, markEntrance, samples, transformed, ancestorAnimations,
+      return { entrance, shellEntrance, labelEntrances, navEntrance, brandEntrance, breadcrumbEntrance, markEntrance, samples, transformed, ancestorAnimations,
         markFinal: read(brandMark),
-        final: [...document.querySelectorAll('.page, #page-workspace .web-toolbar, .sidebar, .main-nav, .brand, .brand > span:last-child, .workspace-label, .local-note, .sidebar-footer > span, .main-nav .nav-item > span')].map(read) };
+        final: [...document.querySelectorAll('.page, #page-workspace .web-toolbar, .breadcrumbs, .sidebar, .main-nav, .brand, .brand > span:last-child, .workspace-label, .local-note, .sidebar-footer > span, .main-nav .nav-item > span')].map(read) };
     })()`);
     assert.deepEqual(shellResult.transformed, [], 'native workspace canvas and every ancestor must remain untransformed throughout the entrance');
     assert.deepEqual(shellResult.ancestorAnimations, [], 'native canvas and its ancestors must have no opacity or other animation either');
-    assertBounded(shellResult.shellEntrance.animations, 220, 'desktop sidebar collapse');
-    assert.ok(shellResult.shellEntrance.animations.some(animation => animation.frames.some(frame => frame.width === '188px') && animation.frames.some(frame => frame.width === '68px')), 'sidebar collapse animates between overview and workspace widths');
-    assertBounded(shellResult.navEntrance.animations, 220, 'desktop navigation spacing');
-    assert.ok(shellResult.navEntrance.animations.some(animation => animation.frames.some(frame => frame.marginTop === '0px') && animation.frames.some(frame => frame.marginTop === '24px')), 'navigation spacing transitions into its workspace position');
-    assertBounded(shellResult.brandEntrance.animations, 220, 'desktop brand spacing');
-    assert.ok(shellResult.brandEntrance.animations.some(animation => animation.frames.some(frame => frame.gap === '8px') && animation.frames.some(frame => frame.gap === '0px')), 'brand spacing transitions into the compact workspace position');
-    assertBounded(shellResult.markEntrance.animations, 220, 'desktop brand mark');
+    assert.deepEqual(shellResult.shellEntrance.animations, [], 'sidebar width and padding update once instead of animating layout on every frame');
+    assert.deepEqual(shellResult.navEntrance.animations, [], 'navigation spacing updates once rather than triggering per-frame layout');
+    assert.deepEqual(shellResult.brandEntrance.animations, [], 'brand spacing updates once rather than triggering per-frame layout');
+    assertBounded(shellResult.markEntrance.animations, 320, 'desktop brand mark');
     assert.ok(shellResult.markEntrance.animations.some(animation => animation.frames.some(frame => frame.transform !== null && frame.transform !== 'none')), 'brand mark scale is animated with the shell');
+    const sidebarWidthChanges = shellResult.samples.slice(1).filter((sample, index) => Math.abs(sample.sidebarWidth - shellResult.samples[index].sidebarWidth) > 1);
+    assert.ok(sidebarWidthChanges.length <= 1, `sidebar geometry should settle in one layout update, not animate across frames (${sidebarWidthChanges.length} changes)`);
     for (const [index, label] of shellResult.labelEntrances.entries()) {
-      assertBounded(label.animations, 180, `desktop sidebar label ${index}`);
+      assertBounded(label.animations, 240, `desktop sidebar label ${index}`);
       assertFadeOut(label.animations, `desktop sidebar label ${index}`);
     }
-    assertBounded(shellResult.entrance.animations, 160, 'desktop toolbar entrance');
+    assertBounded(shellResult.entrance.animations, 280, 'desktop toolbar entrance');
     assertFade(shellResult.entrance.animations, 'desktop toolbar entrance');
     assertOpacityOnly(shellResult.entrance.animations, 'desktop toolbar entrance');
+    assertBounded(shellResult.breadcrumbEntrance.animations, 280, 'desktop breadcrumb entrance');
+    assertFade(shellResult.breadcrumbEntrance.animations, 'desktop breadcrumb entrance');
+    assertOpacityOnly(shellResult.breadcrumbEntrance.animations, 'desktop breadcrumb entrance');
     assertLayout(shellResult.samples, 'page-workspace', 'desktop workspace shell entrance', wideWidth);
     assert.ok(shellResult.samples.at(-1).sidebarWidth <= 69, 'sidebar reaches the compact workspace width');
     assertClean(shellResult.final, 'desktop workspace shell settled');
     assert.deepEqual(shellResult.markFinal.animations, [], 'brand mark animation releases its fill effect');
     assert.equal(shellResult.markFinal.inlineTransform, '', 'brand mark has no inline transform residue');
-    passed('desktop workspace shell collapses and fades its labels while native canvas ancestors stay untouched');
+    passed('desktop workspace handoff avoids per-frame shell layout, softly fades chrome, and keeps native canvas ancestors untouched');
 
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await evaluate("location.hash = 'overview'");
@@ -610,7 +614,8 @@ export async function runDesktopMotionChecks({ evaluate, send, until, passed }) 
       const changed = new Promise(resolve => addEventListener('hashchange', resolve, { once: true }));
       location.hash = 'workspace'; await changed;
       const toolbar = document.querySelector('#page-workspace .web-toolbar'); const entrance = read(toolbar);
-      for (let frame = 0; frame < 90; frame += 1) {
+      const breadcrumbs = read(document.querySelector('.breadcrumbs'));
+      for (let frame = 0; frame < 180; frame += 1) {
         samples.push(layout());
         for (let element = document.querySelector('.web-canvas'); element; element = element.parentElement) {
           const style = getComputedStyle(element);
@@ -620,15 +625,18 @@ export async function runDesktopMotionChecks({ evaluate, send, until, passed }) 
           if (style.transform !== 'none' || (style.translate && style.translate !== 'none') || (style.scale && style.scale !== 'none') || (style.rotate && style.rotate !== 'none') || frames.some(keyframe => keyframe.transform && keyframe.transform !== 'none')) transformed.push(element.id || element.className || element.tagName);
         }
         await ${FRAME};
-        if (![...document.querySelectorAll('.page, #page-workspace .web-toolbar')].some(element => element.getAnimations().length) && frame >= 1) break;
+        if (![...document.querySelectorAll('.page, #page-workspace .web-toolbar, .breadcrumbs')].some(element => element.getAnimations().length) && frame >= 1) break;
       }
-      return { entrance, samples, transformed, ancestorAnimations, final: [...document.querySelectorAll('.page, #page-workspace .web-toolbar')].map(read) };
+      return { entrance, breadcrumbs, samples, transformed, ancestorAnimations, final: [...document.querySelectorAll('.page, #page-workspace .web-toolbar, .breadcrumbs')].map(read) };
     })()`);
     assert.deepEqual(result.transformed, [], 'native workspace canvas and every ancestor must remain untransformed throughout the entrance');
     assert.deepEqual(result.ancestorAnimations, [], 'native canvas and its ancestors must have no opacity or other animation either');
-    assertBounded(result.entrance.animations, 160, 'desktop toolbar entrance');
+    assertBounded(result.entrance.animations, 280, 'desktop toolbar entrance');
     assertFade(result.entrance.animations, 'desktop toolbar entrance');
     assertOpacityOnly(result.entrance.animations, 'desktop toolbar entrance');
+    assertBounded(result.breadcrumbs.animations, 280, 'desktop breadcrumb entrance');
+    assertFade(result.breadcrumbs.animations, 'desktop breadcrumb entrance');
+    assertOpacityOnly(result.breadcrumbs.animations, 'desktop breadcrumb entrance');
     assertLayout(result.samples, 'page-workspace', 'desktop workspace entrance');
     assertClean(result.final, 'desktop workspace settled');
     passed('narrow desktop workspace keeps native canvas ancestors still and retains a single non-overflowing page at 390px');

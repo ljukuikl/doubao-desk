@@ -227,6 +227,8 @@
     let confirming = false;
     let modalPending = false;
     let switching = false;
+    let accountSelectionQueue = Promise.resolve();
+    let accountSelectionGeneration = 0;
     let suspended = 0;
     let frame = 0;
     let disposed = false;
@@ -297,8 +299,10 @@
       workspaceKey = key;
       const generation = ++workspaceGeneration;
       const task = workspaceQueue.then(async () => {
-        if (disposed) return;
-        if (payload && (generation !== workspaceGeneration || workspacePayload()?.accountId !== payload.accountId)) {
+        // Hides are queue entries too: an obsolete hide must not run after a
+        // newer show, especially when a modal closes during a navigation.
+        if (disposed || generation !== workspaceGeneration) return;
+        if (payload && workspacePayload()?.accountId !== payload.accountId) {
           if (generation === workspaceGeneration) workspaceKey = null;
           return;
         }
@@ -415,7 +419,10 @@
       $('stat-groups').textContent = new Set(accounts().map(account => account.group)).size;
       const accountKey = JSON.stringify([snapshot.state.accounts, snapshot.state.density, accounts().map(account => phase(account.id)), ready, readError]);
       if (accountKey !== accountSignature) { accountSignature = accountKey; renderDesktopFilters(); renderDesktopCards(); }
-      const workspaceState = JSON.stringify([snapshot.state.accounts, snapshot.state.selectedAccountId, accounts().map(account => phase(account.id)), runtime(snapshot.state.selectedAccountId), ready]);
+      // Workspace markup only displays phase/error metadata. Page title and URL
+      // changes are frequent in an SPA and should not rebuild the full account rail.
+      const selectedRuntimeError = runtime(snapshot.state.selectedAccountId).error || '';
+      const workspaceState = JSON.stringify([snapshot.state.accounts, snapshot.state.selectedAccountId, accounts().map(account => phase(account.id)), selectedRuntimeError, ready]);
       if (workspaceState !== workspaceSignature) { workspaceSignature = workspaceState; renderDesktopWorkspace(); }
       const downloadsKey = JSON.stringify([snapshot.downloads, ready, readError]);
       if (downloadsKey !== downloadSignature) { downloadSignature = downloadsKey; renderDownloads(); }
@@ -459,28 +466,51 @@
         $('breadcrumb').textContent = pages[page];
         document.title = `${pages[page]} · 豆包工作台`;
       });
+      // Sidebar fades are cosmetic; native contents only need the new page's
+      // settled canvas bounds. Do not keep the WebContentsView hidden for 320ms.
+      Promise.resolve(transition).catch(report);
 
       if (page !== 'workspace') requestWorkspace(null).catch(report);
       if (crossesWorkspace || workspaceTransitioning) {
-        Promise.all([nativeHide, Promise.resolve(transition)]).then(() => {
+        Promise.all([nativeHide, new Promise(resolve => requestAnimationFrame(resolve))]).then(() => {
           if (generation !== navigationGeneration) return;
           workspaceTransitioning = false;
-          scheduleWorkspace();
+          requestWorkspace(workspacePayload()).catch(report);
         }).catch(report);
       } else scheduleWorkspace();
     }
     async function chooseWorkspaceAccount(id, openPage = false) {
-      if (!ready || switching || !accounts().some(account => account.id === id)) return;
-      if (snapshot.state.selectedAccountId === id) {
+      if (!ready || disposed || !accounts().some(account => account.id === id)) return;
+      if (!switching && snapshot.state.selectedAccountId === id) {
         if (openPage) location.hash = 'workspace';
+        $('workspace-account-select').value = id;
         scheduleWorkspace(); return;
       }
+      const generation = ++accountSelectionGeneration;
       switching = true;
-      try {
-        await requestWorkspace(null, true);
-        await persist('selectAccount', id);
-        if (openPage) location.hash = 'workspace';
-      } finally { switching = false; scheduleWorkspace(); }
+      $('workspace-account-select').setAttribute('aria-busy', 'true');
+      const task = accountSelectionQueue.then(async () => {
+        if (disposed || generation !== accountSelectionGeneration) return;
+        try {
+          await requestWorkspace(null, true);
+          if (disposed || generation !== accountSelectionGeneration) return;
+          if (snapshot.state.selectedAccountId !== id) await persist('selectAccount', id);
+          if (generation === accountSelectionGeneration && openPage) location.hash = 'workspace';
+        } finally {
+          if (generation === accountSelectionGeneration) {
+            switching = false;
+            // A rejected save produces no snapshot; restore the actual selection
+            // explicitly before showing its native page again.
+            $('workspace-account-select').value = selected()?.id || '';
+            $('workspace-account-select').removeAttribute('aria-busy');
+            scheduleWorkspace();
+          }
+        }
+      });
+      // Keep only the newest queued choice, and let later choices recover from
+      // a rejected IPC without ever showing an intermediate account's page.
+      accountSelectionQueue = task.catch(() => {});
+      return task;
     }
     function closeMenus() { document.querySelectorAll('.card-menu[open]').forEach(menu => menu.removeAttribute('open')); }
     async function accountDialog(id) {
@@ -525,6 +555,10 @@
     async function handleDesktopAction(target) {
       const { action, id } = target.dataset;
       const account = accounts().find(item => item.id === id);
+      if (action === 'open' || action === 'select-account') {
+        if (account) await chooseWorkspaceAccount(id, action === 'open');
+        return;
+      }
       const key = `${action}:${id || ''}`;
       if (pending.has(key)) return;
       pending.add(key);
@@ -533,10 +567,6 @@
           case 'add': await accountDialog(); break;
           case 'edit': if (account) await accountDialog(id); break;
           case 'pin': if (account) await persist('updateAccount', { id: account.id, name: account.name, group: account.group, note: account.note, color: account.color, pinned: !account.pinned }); break;
-          case 'open':
-          case 'select-account':
-            if (account) await chooseWorkspaceAccount(id, action === 'open');
-            break;
           case 'toggle-account-rail':
             await requestWorkspace(null, true);
             accountRailVisible = !accountRailVisible;

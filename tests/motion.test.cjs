@@ -21,13 +21,14 @@ function fixture({ reduced = false, desktop = false, supported = true } = {}) {
   const sidebar = element('sidebar');
   const mainNav = element('main-nav');
   const brand = element('brand');
+  const breadcrumbs = element('breadcrumbs');
   const workspaceLabel = element('workspace-label');
   const brandMark = element('brand-mark');
   const labels = [element('brand-label'), workspaceLabel, element('local-note'), element('theme-label'), element('overview-label'), element('overview-count')];
   const doc = {
     documentElement: { classList: classes() },
     body: { classList: classes(...(desktop ? ['desktop-mode'] : [])), dataset: { page: '' } },
-    querySelector: selector => ({ '.sidebar': sidebar, '.main-nav': mainNav, '.brand': brand, '.workspace-label': workspaceLabel, '.brand-mark': brandMark })[selector] || null,
+    querySelector: selector => ({ '.sidebar': sidebar, '.main-nav': mainNav, '.brand': brand, '.breadcrumbs': breadcrumbs, '.workspace-label': workspaceLabel, '.brand-mark': brandMark })[selector] || null,
     querySelectorAll: selector => selector.startsWith('.brand > span:last-child') ? labels : [],
   };
   const win = {
@@ -76,15 +77,15 @@ function fixture({ reduced = false, desktop = false, supported = true } = {}) {
     return node;
   }
   const controller = createMotion(win, doc);
-  return { controller, doc, win, media, listeners, timers, element, sidebar, mainNav, brand, brandMark, workspaceLabel, labels,
+  return { controller, doc, win, media, listeners, timers, element, sidebar, mainNav, brand, breadcrumbs, brandMark, workspaceLabel, labels,
     setReduced(value) { media.matches = value; for (const listener of listeners) listener(); },
     flushTimers() { for (const { callback } of [...timers.values()]) callback(); }
   };
 }
 
 test('motion uses short, bounded durations and a non-bouncy shared easing curve', () => {
-  assert.equal(EASING, 'cubic-bezier(0.2, 0.8, 0.2, 1)');
-  for (const duration of Object.values(DURATIONS)) assert.ok(duration >= 100 && duration <= 240);
+  assert.equal(EASING, 'cubic-bezier(0.4, 0, 0.2, 1)');
+  for (const duration of Object.values(DURATIONS)) assert.ok(duration >= 100 && duration <= 320);
 });
 
 test('first navigation and same-page navigation do not animate; switching cancels obsolete animation', () => {
@@ -104,6 +105,16 @@ test('first navigation and same-page navigation do not animate; switching cancel
   f.controller.dispose();
 });
 
+test('desktop page navigation never fades large page surfaces', () => {
+  const f = fixture({ desktop: true });
+  const overview = f.element('page-overview');
+  const settings = f.element('page-settings');
+  f.controller.page(overview);
+  f.controller.page(settings);
+  assert.equal(settings.animations.length, 0);
+  f.controller.dispose();
+});
+
 test('desktop workspace animates only toolbar opacity, never the native canvas or its ancestors', () => {
   const f = fixture({ desktop: true });
   f.win.innerWidth = 390;
@@ -112,12 +123,13 @@ test('desktop workspace animates only toolbar opacity, never the native canvas o
   f.controller.page(first); f.controller.page(workspace);
   assert.equal(workspace.animations.length, 0);
   assert.equal(toolbar.animations.length, 1);
-  assert.equal(toolbar.animations[0].options.duration, 160);
-  assert.deepEqual(toolbar.animations[0].frames, [{ opacity: 0.9 }, { opacity: 1 }]);
+  assert.equal(toolbar.animations[0].options.duration, DURATIONS.workspacePage);
+  assert.deepEqual(toolbar.animations[0].frames, [{ opacity: 0.42 }, { opacity: 1 }]);
+  assert.equal(f.breadcrumbs.animations.length, 1);
   f.controller.dispose();
 });
 
-test('desktop workspace entry animates shell width and fades labels while leaving native canvas untouched', () => {
+test('desktop workspace entry avoids layout animations and fades chrome while leaving native canvas untouched', () => {
   const f = fixture({ desktop: true });
   const overview = f.element('page-overview');
   const workspace = f.element('page-workspace');
@@ -127,31 +139,26 @@ test('desktop workspace entry animates shell width and fades labels while leavin
   f.controller.page(overview, () => { f.doc.body.dataset.page = 'overview'; });
   const transition = f.controller.page(workspace, () => { f.doc.body.dataset.page = 'workspace'; });
 
-  assert.equal(f.sidebar.animations.length, 1);
-  assert.equal(f.sidebar.animations[0].options.duration, 220);
-  assert.deepEqual(f.sidebar.animations[0].frames, [
-    { width: '188px', flexBasis: '188px', paddingTop: '22px', paddingRight: '13px', paddingBottom: '14px', paddingLeft: '13px' },
-    { width: '68px', flexBasis: '68px', paddingTop: '18px', paddingRight: '10px', paddingBottom: '12px', paddingLeft: '10px' },
-  ]);
+  assert.equal(f.sidebar.animations.length, 0, 'sidebar width snaps once instead of relaying out every animation frame');
   for (const label of f.labels) {
     assert.equal(label.animations.length, 1);
     assert.equal(Number(label.animations[0].frames[0].opacity), 1);
     assert.equal(label.animations[0].frames[1].opacity, 0);
-    assert.equal(label.animations[0].options.duration, 180);
+    assert.equal(label.animations[0].options.duration, DURATIONS.workspaceLabels);
   }
-  assert.equal(f.mainNav.animations.length, 1);
-  assert.deepEqual(f.mainNav.animations[0].frames, [{ marginTop: '0px', gap: '7px' }, { marginTop: '24px', gap: '10px' }]);
-  assert.equal(f.brand.animations.length, 1);
-  assert.deepEqual(f.brand.animations[0].frames, [{ gap: '8px' }, { gap: '0px' }]);
+  assert.equal(f.mainNav.animations.length, 0, 'navigation spacing snaps once instead of relaying out every animation frame');
+  assert.equal(f.brand.animations.length, 0, 'brand spacing snaps once instead of relaying out every animation frame');
   assert.equal(f.brandMark.animations.length, 1);
-  assert.deepEqual(f.brandMark.animations[0].frames, [{ transform: 'none' }, { transform: 'matrix(0.82, 0, 0, 0.82, 0, 0)' }]);
+  assert.deepEqual(f.brandMark.animations[0].frames, [{ transform: 'none' }, { transform: 'scale(0.82)' }]);
   assert.equal(toolbar.animations.length, 1);
+  assert.equal(toolbar.animations[0].options.duration, DURATIONS.workspacePage);
+  assert.deepEqual(toolbar.animations[0].frames, [{ opacity: 0.42 }, { opacity: 1 }]);
+  assert.equal(f.breadcrumbs.animations.length, 1);
+  assert.deepEqual(f.breadcrumbs.animations[0].frames, [{ opacity: 0.42 }, { opacity: 1 }]);
   assert.equal(workspace.animations.length, 0);
   assert.equal(f.doc.body.classList.contains('workspace-shell-transitioning'), true);
 
-  f.sidebar.animations[0].finish();
-  f.mainNav.animations[0].finish();
-  f.brand.animations[0].finish();
+  f.breadcrumbs.animations[0].finish();
   f.brandMark.animations[0].finish();
   for (const label of f.labels) label.animations[0].finish();
   toolbar.animations[0].finish();
@@ -178,7 +185,7 @@ test('desktop workspace shell respects reduced motion and immediately restores t
   f.controller.dispose();
 });
 
-test('leaving desktop workspace expands the shell and cancels an interrupted reverse transition', async () => {
+test('leaving desktop workspace avoids layout animations and cancels an interrupted reverse transition', async () => {
   const f = fixture({ desktop: true });
   const overview = f.element('page-overview');
   const workspace = f.element('page-workspace');
@@ -186,24 +193,23 @@ test('leaving desktop workspace expands the shell and cancels an interrupted rev
   workspace.querySelector = () => null;
   f.controller.page(overview, () => { f.doc.body.dataset.page = 'overview'; });
   const entry = f.controller.page(workspace, () => { f.doc.body.dataset.page = 'workspace'; });
-  for (const animation of [f.sidebar.animations[0], f.mainNav.animations[0], f.brand.animations[0], f.brandMark.animations[0], ...f.labels.map(label => label.animations[0])]) animation.finish();
+  for (const animation of [f.brandMark.animations[0], ...f.labels.map(label => label.animations[0])]) animation.finish();
+  f.breadcrumbs.animations[0].finish();
   await entry;
 
   const exit = f.controller.page(overview, () => { f.doc.body.dataset.page = 'overview'; });
-  assert.deepEqual(f.sidebar.animations.at(-1).frames, [
-    { width: '68px', flexBasis: '68px', paddingTop: '18px', paddingRight: '10px', paddingBottom: '12px', paddingLeft: '10px' },
-    { width: '188px', flexBasis: '188px', paddingTop: '22px', paddingRight: '13px', paddingBottom: '14px', paddingLeft: '13px' },
-  ]);
-  assert.ok(f.labels.every(label => label.animations.at(-1).frames[0].opacity === 0 && label.animations.at(-1).frames[1].opacity === 1));
+  assert.equal(overview.animations.length, 0, 'large overview surface remains static when returning from workspace');
+  assert.deepEqual(f.breadcrumbs.animations.at(-1).frames, [{ opacity: 0.42 }, { opacity: 1 }]);
+  assert.equal(f.sidebar.animations.length, 0, 'reverse navigation also avoids per-frame shell layout');
+  assert.ok(f.labels.every(label => Number(label.animations.at(-1).frames[0].opacity) === 0 && Number(label.animations.at(-1).frames[1].opacity) === 1));
 
   f.controller.page(settings, () => { f.doc.body.dataset.page = 'settings'; });
   await exit;
-  assert.equal(f.sidebar.animations.at(-1).cancelled, true);
-  assert.equal(f.mainNav.animations.at(-1).cancelled, true);
-  assert.equal(f.brand.animations.at(-1).cancelled, true);
+  assert.equal(f.sidebar.animations.length, 0);
+  assert.equal(f.breadcrumbs.animations.at(-1).cancelled, true);
   assert.equal(f.brandMark.animations.at(-1).cancelled, true);
   assert.equal(f.doc.body.classList.contains('workspace-shell-transitioning'), false);
-  assert.equal(settings.animations.length, 1);
+  assert.equal(settings.animations.length, 0, 'desktop page navigation skips full-page fades');
   f.controller.dispose();
 });
 

@@ -54,10 +54,24 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
   const manifest = path.join(store.directory, 'test-manifest.json');
   const checks = [];
   const errors = [];
+  // Headless/automated Windows desktops can occlude the test window. Keep RAF
+  // active so visibilitychange does not intentionally hide the native workspace.
+  window.webContents.setBackgroundThrottling(false);
+  window.setMinimizable(false);
+  const ui = async source => {
+    if (window.isMinimized()) window.restore();
+    else if (!window.isVisible()) window.show();
+    let timer;
+    try {
+      return await Promise.race([
+        window.webContents.executeJavaScript(`(async () => { ${source}\n})()`, true),
+        new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`Renderer check exceeded 15 seconds: ${source.slice(0, 180)}`)), 15000); })
+      ]);
+    } finally { clearTimeout(timer); }
+  };
   window.show();
   window.focus();
   window.webContents.on('console-message', details => { if (details.level === 'error') errors.push(details.message); });
-  const ui = source => window.webContents.executeJavaScript(`(async () => { ${source}\n})()`, true);
   const passed = name => { checks.push(name); console.log(`PASS ${phase}: ${name}`); };
   const themeUI = () => ui(`return (${readThemeUI.toString()})();`);
   const assertTheme = async (id, statusState) => {
@@ -110,11 +124,18 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     assert.equal(store.downloadsPath, downloadsPath);
   };
   const workspaceBounds = async id => {
+    // Automated desktop sessions can minimize/occlude the test window between
+    // awaited steps. Restore it before asserting native-view visibility.
+    if (window.isMinimized()) window.restore();
+    else if (!window.isVisible()) window.show();
     await motion.waitForMotion(ui, until);
     return until(async () => {
       const canvas = await ui("const rect = document.querySelector('.web-canvas').getBoundingClientRect(); return {x:rect.x,y:rect.y,width:rect.width,height:rect.height,right:rect.right,bottom:rect.bottom,viewportWidth:innerWidth,viewportHeight:innerHeight};");
       const entry = controller.entries.get(id);
-      assert.ok(entry?.view.getVisible(), 'Native workspace must be visible');
+      if (!entry?.view.getVisible()) {
+        const renderer = await ui("return {hidden:document.hidden,visibility:document.visibilityState,page:document.body.dataset.page,transition:document.body.classList.contains('workspace-shell-transitioning'),dialog:!!document.querySelector('dialog[open]')};");
+        assert.fail(`Native workspace must be visible; renderer=${JSON.stringify(renderer)}; minimized=${window.isMinimized()}; windowVisible=${window.isVisible()}; request=${JSON.stringify(controller.request)}; runtime=${JSON.stringify(controller.runtime[id])}`);
+      }
       assert.equal(controller.activeId, id);
       assert.ok(canvas.width > 8 && canvas.height > 8 && canvas.x >= 0 && canvas.y >= 0 && canvas.right <= canvas.viewportWidth + 1 && canvas.bottom <= canvas.viewportHeight + 1);
       const bounds = entry.view.getBounds();
@@ -162,12 +183,23 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     assert.ok((await a.executeJavaScript('document.cookie')).includes('isolation_probe=alpha'));
     passed('same-origin cookies and localStorage are isolated while switching');
     passed('remote content has neither Node.js nor the management bridge');
+    const originalTitle = controller.runtime[first.id].title;
+    const railMarker = 'render-keep';
+    await ui(`document.querySelector('#workspace-accounts .rail-account')?.setAttribute('data-render-probe', ${JSON.stringify(railMarker)});`);
+    controller.status(first.id, { title: `${originalTitle} · 标题更新探针` });
+    await delay(80);
+    assert.equal(await ui("return document.querySelector('#workspace-accounts .rail-account')?.dataset.renderProbe || ''"), railMarker,
+      'A title-only update must not replace the account-rail DOM');
+    controller.status(first.id, { title: originalTitle });
+    await delay(80);
+    passed('title-only web navigation updates do not rebuild the workspace account rail');
     const oldPartition = partitionFor(first.id);
     await ui(`await window.doubaoDesktop.updateAccount({id:${JSON.stringify(first.id)},name:'改名后的 A'});`);
     assert.equal(partitionFor(first.id), oldPartition);
     assert.equal(await a.executeJavaScript("localStorage.getItem('isolation_probe')"), 'alpha');
     passed('renaming keeps the same account ID and login-space partition');
 
+    await require('./regression-desktop.cjs').run({ window, controller, store, ui, until, workspaceBounds, accountIds: [first.id, second.id], passed });
     await motion.run({ app, window, controller, store, ui, until, workspaceBounds, accountIds: [first.id, second.id], passed });
 
     const boundsBeforeThemes = await workspaceBounds(first.id);
@@ -357,20 +389,26 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
         const contents = controller.entries.get(profile.id).view.webContents;
         await until(async () => (await contents.executeJavaScript('document.body.innerText')).trim().length > 20, 'official page visible text', 20000);
         evidence.publicPageText = (await contents.executeJavaScript('document.body.innerText')).slice(0, 1800);
-        await delay(2000);
-        window.show();
-        window.focus();
-        await delay(300);
-        await motion.waitForMotion(ui, until);
-        const { desktopCapturer, screen } = require('electron');
-        const bounds = window.getBounds();
-        const scale = screen.getDisplayMatching(bounds).scaleFactor;
-        const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: Math.round(bounds.width * scale), height: Math.round(bounds.height * scale) }, fetchWindowIcons: false });
-        const ownWindow = sources.find(source => source.id === window.getMediaSourceId());
-        if (ownWindow && !ownWindow.thumbnail.isEmpty()) fs.writeFileSync(path.join(artifacts, 'desktop-live-doubao.png'), ownWindow.thumbnail.toPNG());
-        else evidence.windowScreenshotUnavailable = true;
-        fs.writeFileSync(path.join(artifacts, 'doubao-page.png'), (await contents.capturePage()).toPNG());
         passed('official Doubao page loads in the actual account WebContentsView (not a login test)');
+        try {
+          await delay(2000);
+          if (window.isMinimized()) window.restore();
+          else if (!window.isVisible()) window.show();
+          window.focus();
+          await delay(300);
+          await motion.waitForMotion(ui, until);
+          const { desktopCapturer, screen } = require('electron');
+          const bounds = window.getBounds();
+          const scale = screen.getDisplayMatching(bounds).scaleFactor;
+          const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: Math.round(bounds.width * scale), height: Math.round(bounds.height * scale) }, fetchWindowIcons: false });
+          const ownWindow = sources.find(source => source.id === window.getMediaSourceId());
+          if (ownWindow && !ownWindow.thumbnail.isEmpty()) fs.writeFileSync(path.join(artifacts, 'desktop-live-doubao.png'), ownWindow.thumbnail.toPNG());
+          else evidence.windowScreenshotUnavailable = true;
+          fs.writeFileSync(path.join(artifacts, 'doubao-page.png'), (await contents.capturePage()).toPNG());
+        } catch (error) {
+          evidence.screenshotError = error.message;
+          console.log(`LIVE SCREENSHOT UNAVAILABLE: ${error.message}`);
+        }
       } else console.log(`LIVE CHECK UNVERIFIED: ${status.error}`);
     } catch (error) {
       evidence.loaded = false; evidence.error = error.message;
