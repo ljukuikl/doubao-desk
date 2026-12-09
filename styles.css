@@ -68,11 +68,11 @@
 .desktop-mode .directory-setting>div:first-child{flex-basis:100%}
 .desktop-mode .settings-note{max-width:none}
 .desktop-mode[data-page="workspace"] .sidebar{width:68px;flex-basis:68px;padding:18px 10px 12px;align-items:stretch}
-.desktop-mode[data-page="workspace"] .brand{padding:0;justify-content:center;gap:0}
+.desktop-mode[data-page="workspace"] .brand{padding:0 5px;justify-content:flex-start;gap:0}
 .desktop-mode[data-page="workspace"] .brand>span:last-child,.desktop-mode[data-page="workspace"] .workspace-label,.desktop-mode[data-page="workspace"] .local-note,.desktop-mode[data-page="workspace"] .sidebar-footer>span{display:none}
 .desktop-mode[data-page="workspace"] .brand-mark{transform:scale(.82);transform-origin:center}
 .desktop-mode[data-page="workspace"] .main-nav{margin-top:24px;gap:10px}
-.desktop-mode[data-page="workspace"] .nav-item{padding:0;justify-content:center;min-height:42px}
+.desktop-mode[data-page="workspace"] .nav-item{padding:0 0 0 15px;justify-content:flex-start;min-height:42px}
 .desktop-mode[data-page="workspace"] .nav-item>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .desktop-mode[data-page="workspace"] .nav-separator{margin:8px 0}
 .desktop-mode[data-page="workspace"] .sidebar-footer{justify-content:center;padding:12px 0 0}

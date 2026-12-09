@@ -18,10 +18,38 @@ function fixture({ reduced = false, desktop = false, supported = true } = {}) {
   const listeners = new Set(), timers = new Map();
   let timerId = 0;
   const media = { matches: reduced, addEventListener: (_, listener) => listeners.add(listener), removeEventListener: (_, listener) => listeners.delete(listener) };
-  const doc = { documentElement: { classList: classes() }, body: { classList: classes(...(desktop ? ['desktop-mode'] : [])) } };
+  const sidebar = element('sidebar');
+  const mainNav = element('main-nav');
+  const brand = element('brand');
+  const workspaceLabel = element('workspace-label');
+  const brandMark = element('brand-mark');
+  const labels = [element('brand-label'), workspaceLabel, element('local-note'), element('theme-label'), element('overview-label'), element('overview-count')];
+  const doc = {
+    documentElement: { classList: classes() },
+    body: { classList: classes(...(desktop ? ['desktop-mode'] : [])), dataset: { page: '' } },
+    querySelector: selector => ({ '.sidebar': sidebar, '.main-nav': mainNav, '.brand': brand, '.workspace-label': workspaceLabel, '.brand-mark': brandMark })[selector] || null,
+    querySelectorAll: selector => selector.startsWith('.brand > span:last-child') ? labels : [],
+  };
   const win = {
-    document: doc, matchMedia: () => media,
-    getComputedStyle: () => ({ opacity: '0.8', transform: 'none', backgroundColor: 'rgb(250, 249, 246)' }),
+    document: doc, innerWidth: 1440, matchMedia: () => media,
+    getComputedStyle: node => ({
+      opacity: labels.includes(node) && doc.body.dataset.page === 'workspace' && !doc.body.classList.contains('workspace-shell-transitioning') ? '0' : '1',
+      transform: 'none', backgroundColor: 'rgb(250, 249, 246)',
+      width: node === sidebar ? doc.body.dataset.page === 'workspace' ? '68px' : '188px' : '',
+      flexBasis: node === sidebar ? doc.body.dataset.page === 'workspace' ? '68px' : '188px' : '',
+      paddingTop: node === sidebar ? doc.body.dataset.page === 'workspace' ? '18px' : '22px' : '',
+      paddingRight: node === sidebar ? doc.body.dataset.page === 'workspace' ? '10px' : '13px' : '',
+      paddingBottom: node === sidebar ? doc.body.dataset.page === 'workspace' ? '12px' : '14px' : '',
+      paddingLeft: node === sidebar ? doc.body.dataset.page === 'workspace' ? '10px' : '13px' : '',
+      marginTop: node === mainNav ? doc.body.dataset.page === 'workspace' ? '24px' : '0px' : '',
+      gap: node === mainNav ? doc.body.dataset.page === 'workspace' ? '10px' : '7px' : '',
+      ...(node === brand ? { gap: doc.body.dataset.page === 'workspace' ? '0px' : '8px' } : {}),
+      display: labels.includes(node) && doc.body.dataset.page === 'workspace' && !doc.body.classList.contains('workspace-shell-transitioning') && ['brand-label', 'workspace-label', 'local-note', 'theme-label'].includes(node.id) ? 'none' : 'flex',
+      clipPath: labels.includes(node) && doc.body.dataset.page === 'workspace' && ['overview-label', 'overview-count'].includes(node.id) && !doc.body.classList.contains('workspace-shell-transitioning') ? 'inset(50%)' : 'none',
+      height: node === workspaceLabel ? '17px' : '',
+      marginBottom: node === workspaceLabel ? doc.body.dataset.page === 'workspace' ? '0px' : '12px' : '',
+      transform: node === brandMark && doc.body.dataset.page === 'workspace' ? 'matrix(0.82, 0, 0, 0.82, 0, 0)' : 'none',
+    }),
     setTimeout: (callback, duration) => { const id = ++timerId; timers.set(id, { callback, duration }); return id; },
     clearTimeout: id => timers.delete(id)
   };
@@ -48,7 +76,7 @@ function fixture({ reduced = false, desktop = false, supported = true } = {}) {
     return node;
   }
   const controller = createMotion(win, doc);
-  return { controller, doc, win, media, listeners, timers, element,
+  return { controller, doc, win, media, listeners, timers, element, sidebar, mainNav, brand, brandMark, workspaceLabel, labels,
     setReduced(value) { media.matches = value; for (const listener of listeners) listener(); },
     flushTimers() { for (const { callback } of [...timers.values()]) callback(); }
   };
@@ -78,6 +106,7 @@ test('first navigation and same-page navigation do not animate; switching cancel
 
 test('desktop workspace animates only toolbar opacity, never the native canvas or its ancestors', () => {
   const f = fixture({ desktop: true });
+  f.win.innerWidth = 390;
   const first = f.element('page-overview'), workspace = f.element('page-workspace'), toolbar = f.element('toolbar');
   workspace.querySelector = selector => selector === '.web-toolbar' ? toolbar : null;
   f.controller.page(first); f.controller.page(workspace);
@@ -85,6 +114,96 @@ test('desktop workspace animates only toolbar opacity, never the native canvas o
   assert.equal(toolbar.animations.length, 1);
   assert.equal(toolbar.animations[0].options.duration, 160);
   assert.deepEqual(toolbar.animations[0].frames, [{ opacity: 0.9 }, { opacity: 1 }]);
+  f.controller.dispose();
+});
+
+test('desktop workspace entry animates shell width and fades labels while leaving native canvas untouched', () => {
+  const f = fixture({ desktop: true });
+  const overview = f.element('page-overview');
+  const workspace = f.element('page-workspace');
+  const toolbar = f.element('toolbar');
+  workspace.querySelector = selector => selector === '.web-toolbar' ? toolbar : null;
+
+  f.controller.page(overview, () => { f.doc.body.dataset.page = 'overview'; });
+  const transition = f.controller.page(workspace, () => { f.doc.body.dataset.page = 'workspace'; });
+
+  assert.equal(f.sidebar.animations.length, 1);
+  assert.equal(f.sidebar.animations[0].options.duration, 220);
+  assert.deepEqual(f.sidebar.animations[0].frames, [
+    { width: '188px', flexBasis: '188px', paddingTop: '22px', paddingRight: '13px', paddingBottom: '14px', paddingLeft: '13px' },
+    { width: '68px', flexBasis: '68px', paddingTop: '18px', paddingRight: '10px', paddingBottom: '12px', paddingLeft: '10px' },
+  ]);
+  for (const label of f.labels) {
+    assert.equal(label.animations.length, 1);
+    assert.equal(Number(label.animations[0].frames[0].opacity), 1);
+    assert.equal(label.animations[0].frames[1].opacity, 0);
+    assert.equal(label.animations[0].options.duration, 180);
+  }
+  assert.equal(f.mainNav.animations.length, 1);
+  assert.deepEqual(f.mainNav.animations[0].frames, [{ marginTop: '0px', gap: '7px' }, { marginTop: '24px', gap: '10px' }]);
+  assert.equal(f.brand.animations.length, 1);
+  assert.deepEqual(f.brand.animations[0].frames, [{ gap: '8px' }, { gap: '0px' }]);
+  assert.equal(f.brandMark.animations.length, 1);
+  assert.deepEqual(f.brandMark.animations[0].frames, [{ transform: 'none' }, { transform: 'matrix(0.82, 0, 0, 0.82, 0, 0)' }]);
+  assert.equal(toolbar.animations.length, 1);
+  assert.equal(workspace.animations.length, 0);
+  assert.equal(f.doc.body.classList.contains('workspace-shell-transitioning'), true);
+
+  f.sidebar.animations[0].finish();
+  f.mainNav.animations[0].finish();
+  f.brand.animations[0].finish();
+  f.brandMark.animations[0].finish();
+  for (const label of f.labels) label.animations[0].finish();
+  toolbar.animations[0].finish();
+  return transition.then(() => {
+    assert.equal(f.doc.body.classList.contains('workspace-shell-transitioning'), false);
+    f.controller.dispose();
+  });
+});
+
+test('desktop workspace shell respects reduced motion and immediately restores the native layout path', async () => {
+  const f = fixture({ desktop: true, reduced: true });
+  const overview = f.element('page-overview');
+  const workspace = f.element('page-workspace');
+  const toolbar = f.element('toolbar');
+  workspace.querySelector = selector => selector === '.web-toolbar' ? toolbar : null;
+
+  f.controller.page(overview, () => { f.doc.body.dataset.page = 'overview'; });
+  await f.controller.page(workspace, () => { f.doc.body.dataset.page = 'workspace'; });
+
+  assert.equal(f.sidebar.animations.length, 0);
+  assert.ok(f.labels.every(label => label.animations.length === 0));
+  assert.equal(toolbar.animations.length, 0);
+  assert.equal(f.doc.body.classList.contains('workspace-shell-transitioning'), false);
+  f.controller.dispose();
+});
+
+test('leaving desktop workspace expands the shell and cancels an interrupted reverse transition', async () => {
+  const f = fixture({ desktop: true });
+  const overview = f.element('page-overview');
+  const workspace = f.element('page-workspace');
+  const settings = f.element('page-settings');
+  workspace.querySelector = () => null;
+  f.controller.page(overview, () => { f.doc.body.dataset.page = 'overview'; });
+  const entry = f.controller.page(workspace, () => { f.doc.body.dataset.page = 'workspace'; });
+  for (const animation of [f.sidebar.animations[0], f.mainNav.animations[0], f.brand.animations[0], f.brandMark.animations[0], ...f.labels.map(label => label.animations[0])]) animation.finish();
+  await entry;
+
+  const exit = f.controller.page(overview, () => { f.doc.body.dataset.page = 'overview'; });
+  assert.deepEqual(f.sidebar.animations.at(-1).frames, [
+    { width: '68px', flexBasis: '68px', paddingTop: '18px', paddingRight: '10px', paddingBottom: '12px', paddingLeft: '10px' },
+    { width: '188px', flexBasis: '188px', paddingTop: '22px', paddingRight: '13px', paddingBottom: '14px', paddingLeft: '13px' },
+  ]);
+  assert.ok(f.labels.every(label => label.animations.at(-1).frames[0].opacity === 0 && label.animations.at(-1).frames[1].opacity === 1));
+
+  f.controller.page(settings, () => { f.doc.body.dataset.page = 'settings'; });
+  await exit;
+  assert.equal(f.sidebar.animations.at(-1).cancelled, true);
+  assert.equal(f.mainNav.animations.at(-1).cancelled, true);
+  assert.equal(f.brand.animations.at(-1).cancelled, true);
+  assert.equal(f.brandMark.animations.at(-1).cancelled, true);
+  assert.equal(f.doc.body.classList.contains('workspace-shell-transitioning'), false);
+  assert.equal(settings.animations.length, 1);
   f.controller.dispose();
 });
 
@@ -110,6 +229,23 @@ test('finished page animations release fill effects instead of retaining transfo
   animation.finish();
   await animation.finished; await Promise.resolve();
   assert.equal(animation.cancelled, true);
+  f.controller.dispose();
+});
+
+test('stalled animations release their fill effect after a bounded timeout', async () => {
+  const f = fixture();
+  f.controller.page(f.element());
+  const target = f.element();
+  f.controller.page(target);
+  const animation = target.animations[0];
+
+  assert.equal([...f.timers.values()][0].duration, DURATIONS.page + 120);
+  f.flushTimers();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(animation.cancelled, true);
+  assert.equal(f.timers.size, 0);
   f.controller.dispose();
 });
 

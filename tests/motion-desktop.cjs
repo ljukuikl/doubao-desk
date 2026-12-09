@@ -12,6 +12,7 @@ function readMotionState() {
   };
   return {
     page: document.body.dataset.page,
+    workspaceShellTransitioning: document.body.classList.contains('workspace-shell-transitioning'),
     theme: document.documentElement.dataset.theme,
     transitioning: document.documentElement.classList.contains('theme-transitioning'),
     background: getComputedStyle(document.body).backgroundColor,
@@ -31,7 +32,7 @@ async function waitForMotion(ui, until) {
   let stable = 0;
   return until(async () => {
     const state = await ui(`return (${readMotionState.toString()})();`);
-    if (state.transitioning || state.animations.length) { previous = ''; stable = 0; return false; }
+    if (state.transitioning || state.workspaceShellTransitioning || state.animations.length) { previous = ''; stable = 0; return false; }
     const signature = JSON.stringify(state);
     stable = signature === previous ? stable + 1 : 1;
     previous = signature;
@@ -124,6 +125,60 @@ exports.run = async function ({ app, window, controller, store, ui, until, works
     for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(actual[key] - expected[key]) <= 1, `${label}: ${key} ${actual[key]} != ${expected[key]}`);
   };
   try {
+    await ui("location.hash = 'overview'");
+    await until(async () => await ui("return document.body.dataset.page === 'overview' && !document.body.classList.contains('workspace-shell-transitioning')"), 'workspace hidden before shell entrance test');
+    await until(() => { hidden('workspace hidden before shell entrance test'); return true; }, 'native view hidden before shell entrance test');
+    await waitForMotion(ui, until);
+    const navigationStart = events.length;
+    const shellFrames = [];
+    const shellPoll = setInterval(() => {
+      shellFrames.push({ at: Date.now(), visible: [...controller.entries.values()].some(entry => entry.view.getVisible()) });
+    }, 8);
+    let shellTransition;
+    try {
+      shellTransition = await ui(`return await (async () => {
+        const frames = []; let startedAt = null; let finishedAt = null;
+        const observer = new MutationObserver(() => {
+          const transitioning = document.body.classList.contains('workspace-shell-transitioning');
+          if (transitioning && startedAt === null) startedAt = Date.now();
+          else if (!transitioning && startedAt !== null && finishedAt === null) finishedAt = Date.now();
+        });
+        observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+        const changed = new Promise(resolve => addEventListener('hashchange', resolve, { once: true }));
+        location.hash = 'workspace'; await changed;
+        for (let frame = 0; frame < 90 && finishedAt === null; frame += 1) {
+          const transitioning = document.body.classList.contains('workspace-shell-transitioning');
+          const sidebarWidth = parseFloat(getComputedStyle(document.querySelector('.sidebar')).width);
+          if (transitioning && startedAt === null) startedAt = Date.now();
+          if (startedAt !== null && !transitioning && finishedAt === null) finishedAt = Date.now();
+          frames.push({ at: Date.now(), transitioning, sidebarWidth });
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+        observer.disconnect();
+        return { startedAt, finishedAt, frames, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+          activeAnimations: document.getAnimations().filter(animation => animation.playState === 'running').length,
+          shellClass: document.body.classList.contains('workspace-shell-transitioning') };
+      })()`);
+    } finally { clearInterval(shellPoll); }
+    await until(async () => await ui("return document.body.dataset.page === 'workspace'") && selectedOnly(first), 'native view restored after workspace shell transition');
+    if (!reduced) {
+      assert.ok(shellTransition.startedAt && shellTransition.finishedAt, 'workspace shell transition must start and finish');
+      assert.ok(shellTransition.finishedAt - shellTransition.startedAt >= 180, 'workspace shell transition must have visible duration');
+      assert.ok(shellTransition.frames.some(frame => frame.sidebarWidth > 70 && frame.sidebarWidth < 186), 'sidebar width changes continuously between its overview and workspace sizes');
+      assert.ok(shellFrames.some(frame => !frame.visible), 'native web contents stay hidden during the shell transition');
+      for (const event of events.slice(navigationStart)) {
+        if (event.method === 'setBounds' && event.at >= shellTransition.startedAt && event.at < shellTransition.finishedAt) assert.fail(`native bounds changed during shell transition ${JSON.stringify({ event, startedAt: shellTransition.startedAt, finishedAt: shellTransition.finishedAt })}`);
+        if (event.method === 'setVisible' && event.value) assert.ok(event.at >= shellTransition.finishedAt, `native web contents became visible before the shell transition finished ${JSON.stringify({ event, finishedAt: shellTransition.finishedAt })}`);
+      }
+    } else {
+      assert.equal(shellTransition.shellClass, false, 'reduced-motion navigation leaves no shell transition state');
+      assert.equal(shellTransition.activeAnimations, 0, 'reduced-motion navigation runs no animations');
+    }
+    await workspaceBounds(first);
+    passed(reduced
+      ? 'reduced-motion workspace navigation skips shell animation and restores final native bounds immediately'
+      : 'workspace shell transition hides the native page, avoids intermediate bounds writes and reveals it at final canvas bounds');
+
     await ui(`
       const probe = window.__deskMotionTest = { frames: 0, violations: [], themeFrames: [], round: null, observer: null };
       probe.readDialog = ${readDialogMotion.toString()};

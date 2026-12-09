@@ -1,4 +1,4 @@
-/* Motion is paint/compositor-only. Do not tween native-view or shell geometry. */
+/* Motion stays clear of native-view geometry. */
 :root {
   --motion-fast: 140ms;
   --motion-normal: 180ms;
@@ -34,6 +34,27 @@
 .dialog[open]::backdrop { animation: desk-backdrop-in var(--motion-normal) var(--motion-ease) both; }
 .dialog.is-closing::backdrop { animation: desk-backdrop-out 120ms var(--motion-ease) both; }
 .dialog.is-closing { pointer-events: none; }
+
+/* The native page stays hidden during shell motion, then receives one final
+   canvas-aligned bounds update after the transition completes. */
+.desktop-mode.workspace-shell-transitioning .sidebar { overflow: hidden; }
+.desktop-mode.workspace-shell-transitioning .brand > span:last-child { display: block; }
+.desktop-mode.workspace-shell-transitioning .workspace-label { display: flex; }
+.desktop-mode.workspace-shell-transitioning .local-note { display: flex; }
+.desktop-mode.workspace-shell-transitioning .sidebar-footer > span { display: flex; }
+.desktop-mode.workspace-shell-transitioning .brand > span:last-child,
+.desktop-mode.workspace-shell-transitioning .workspace-label,
+.desktop-mode.workspace-shell-transitioning .local-note,
+.desktop-mode.workspace-shell-transitioning .sidebar-footer > span { white-space: nowrap; flex-shrink: 0; }
+.desktop-mode.workspace-shell-transitioning .main-nav .nav-item > span {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 
 html.theme-transitioning,
 html.theme-transitioning :is(body, .sidebar, .topbar, .brand-mark span, .nav-item,

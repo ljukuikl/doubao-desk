@@ -237,6 +237,8 @@
     let downloadSignature = '';
     let settingsSignature = '';
     let accountRailVisible = false;
+    let workspaceTransitioning = false;
+    let navigationGeneration = 0;
     const pending = new Set();
     const canvas = document.querySelector('.web-canvas');
 
@@ -284,7 +286,7 @@
     let workspaceGeneration = 0;
     function workspacePayload() {
       const account = selected();
-      if (!ready || disposed || modalPending || switching || suspended || document.hidden || $('page-workspace').hidden || document.querySelector('dialog[open]') || !account || phase(account.id) === 'error') return null;
+      if (!ready || disposed || modalPending || switching || suspended || workspaceTransitioning || document.hidden || $('page-workspace').hidden || document.querySelector('dialog[open]') || !account || phase(account.id) === 'error') return null;
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 || rect.top >= innerHeight || rect.left >= innerWidth) return null;
       return { accountId: account.id, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, visible: true };
@@ -436,20 +438,36 @@
       });
     }
     function navigateDesktop() {
+      navigationGeneration += 1;
       const requested = location.hash.slice(1);
       const page = Object.hasOwn(pages, requested) ? requested : 'overview';
-      document.body.dataset.page = page;
-      Object.keys(pages).forEach(name => { $(`page-${name}`).hidden = name !== page; });
-      document.querySelectorAll('.nav-item').forEach(link => {
-        const active = link.dataset.page === page;
-        link.classList.toggle('active', active);
-        if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+      const previousPage = document.body.dataset.page || null;
+      const crossesWorkspace = !!previousPage && previousPage !== page
+        && (previousPage === 'workspace' || page === 'workspace');
+      const generation = navigationGeneration;
+      const nativeHide = crossesWorkspace ? requestWorkspace(null, true).catch(report) : Promise.resolve();
+      if (crossesWorkspace) workspaceTransitioning = true;
+
+      const transition = motion.page($(`page-${page}`), () => {
+        document.body.dataset.page = page;
+        Object.keys(pages).forEach(name => { $(`page-${name}`).hidden = name !== page; });
+        document.querySelectorAll('.nav-item').forEach(link => {
+          const active = link.dataset.page === page;
+          link.classList.toggle('active', active);
+          if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+        });
+        $('breadcrumb').textContent = pages[page];
+        document.title = `${pages[page]} · 豆包工作台`;
       });
-      $('breadcrumb').textContent = pages[page];
-      document.title = `${pages[page]} · 豆包工作台`;
-      motion.page($(`page-${page}`));
+
       if (page !== 'workspace') requestWorkspace(null).catch(report);
-      scheduleWorkspace();
+      if (crossesWorkspace || workspaceTransitioning) {
+        Promise.all([nativeHide, Promise.resolve(transition)]).then(() => {
+          if (generation !== navigationGeneration) return;
+          workspaceTransitioning = false;
+          scheduleWorkspace();
+        }).catch(report);
+      } else scheduleWorkspace();
     }
     async function chooseWorkspaceAccount(id, openPage = false) {
       if (!ready || switching || !accounts().some(account => account.id === id)) return;

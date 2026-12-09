@@ -27,6 +27,10 @@ const INSPECT = `element => {
         frames: effect.getKeyframes().map(frame => ({
           opacity: frame.opacity ?? null, transform: frame.transform ?? null,
           y: frame.transform && frame.transform !== 'none' ? new DOMMatrixReadOnly(frame.transform).m42 : 0,
+          width: frame.width ?? null, flexBasis: frame.flexBasis ?? null,
+          paddingTop: frame.paddingTop ?? null, paddingRight: frame.paddingRight ?? null,
+          paddingBottom: frame.paddingBottom ?? null, paddingLeft: frame.paddingLeft ?? null,
+          marginTop: frame.marginTop ?? null, gap: frame.gap ?? null,
         })),
       };
     }),
@@ -39,10 +43,10 @@ const LAYOUT = `() => ({
 })`;
 const FRAME = 'new Promise(resolve => requestAnimationFrame(resolve))';
 
-function assertLayout(samples, expectedPage, label) {
+function assertLayout(samples, expectedPage, label, expectedWidth = 390) {
   assert.ok(samples.length, `${label}: collect transition frames`);
   for (const sample of samples) {
-    assert.equal(sample.width, 390, `${label}: exercise the actual 390px viewport`);
+    assert.equal(sample.width, expectedWidth, `${label}: exercise the requested viewport width`);
     assert.ok(sample.documentWidth <= sample.width + 1, `${label}: horizontal overflow during transition (${sample.documentWidth}px)`);
     assert.deepEqual(sample.visible, [expectedPage], `${label}: exactly one visible page, including intermediate frames`);
   }
@@ -63,6 +67,13 @@ function assertFade(animations, label) {
     const opacity = animation.frames.filter(frame => frame.opacity !== null).map(frame => Number(frame.opacity));
     return opacity.length >= 2 && opacity[0] < 1 && opacity.at(-1) === 1;
   }), `${label}: fade from a lower opacity to 1`);
+}
+
+function assertFadeOut(animations, label) {
+  assert.ok(animations.some(animation => {
+    const opacity = animation.frames.filter(frame => frame.opacity !== null).map(frame => Number(frame.opacity));
+    return opacity.length >= 2 && opacity[0] === 1 && opacity.at(-1) < 1;
+  }), `${label}: fade from 1 to a lower opacity`);
 }
 
 function assertOpacityOnly(animations, label) {
@@ -526,9 +537,73 @@ export async function runDesktopMotionChecks({ evaluate, send, until, passed }) 
   assert.ok(await evaluate("document.body.classList.contains('desktop-mode')"), 'desktop ancestry check must run through the actual desktop branch');
   const saved = await evaluate('({ width: innerWidth, height: innerHeight })');
   try {
+    const wideWidth = Math.max(saved.width, 1050);
+    await send('Emulation.setDeviceMetricsOverride', { width: wideWidth, height: saved.height, deviceScaleFactor: 1, mobile: false });
+    await evaluate("location.hash = 'overview'");
+    await until(() => evaluate("document.body.dataset.page === 'overview' && !document.getElementById('page-overview').hidden && !document.body.classList.contains('workspace-shell-transitioning') && !document.getAnimations().some(animation => animation.playState === 'running')"), 'desktop overview baseline for shell transition');
+    const shellResult = await evaluate(`(async () => {
+      const layout = ${LAYOUT}; const read = ${INSPECT};
+      const sidebar = document.querySelector('.sidebar');
+      const toolbar = document.querySelector('#page-workspace .web-toolbar');
+      const labels = [...document.querySelectorAll('.brand > span:last-child, .workspace-label, .local-note, .sidebar-footer > span, .main-nav .nav-item > span')];
+      const mainNav = document.querySelector('.main-nav');
+      const brand = document.querySelector('.brand');
+      const brandMark = document.querySelector('.brand-mark');
+      const samples = []; const transformed = []; const ancestorAnimations = [];
+      const changed = new Promise(resolve => addEventListener('hashchange', resolve, { once: true }));
+      location.hash = 'workspace'; await changed;
+      await new Promise(resolve => {
+        const ready = () => {
+          if (document.body.dataset.page === 'workspace' && document.body.classList.contains('workspace-shell-transitioning') && sidebar.getAnimations().length) resolve();
+          else requestAnimationFrame(ready);
+        };
+        ready();
+      });
+      const entrance = read(toolbar); const shellEntrance = read(sidebar); const labelEntrances = labels.map(read);
+      const navEntrance = read(mainNav); const brandEntrance = read(brand); const markEntrance = read(brandMark);
+      for (let frame = 0; frame < 90; frame += 1) {
+        samples.push({ ...layout(), sidebarWidth: parseFloat(getComputedStyle(sidebar).width) });
+        for (let element = document.querySelector('.web-canvas'); element; element = element.parentElement) {
+          const style = getComputedStyle(element);
+          const animations = element.getAnimations();
+          if (animations.length) ancestorAnimations.push({ target: element.id || element.className || element.tagName, count: animations.length });
+          const frames = animations.flatMap(animation => animation.effect.getKeyframes());
+          if (style.transform !== 'none' || (style.translate && style.translate !== 'none') || (style.scale && style.scale !== 'none') || (style.rotate && style.rotate !== 'none') || frames.some(keyframe => keyframe.transform && keyframe.transform !== 'none')) transformed.push(element.id || element.className || element.tagName);
+        }
+        await ${FRAME};
+        if (![...document.querySelectorAll('.page, #page-workspace .web-toolbar, .sidebar, .main-nav, .brand, .brand-mark, .brand > span:last-child, .workspace-label, .local-note, .sidebar-footer > span, .main-nav .nav-item > span')].some(element => element.getAnimations().length) && frame >= 1) break;
+      }
+      return { entrance, shellEntrance, labelEntrances, navEntrance, brandEntrance, markEntrance, samples, transformed, ancestorAnimations,
+        markFinal: read(brandMark),
+        final: [...document.querySelectorAll('.page, #page-workspace .web-toolbar, .sidebar, .main-nav, .brand, .brand > span:last-child, .workspace-label, .local-note, .sidebar-footer > span, .main-nav .nav-item > span')].map(read) };
+    })()`);
+    assert.deepEqual(shellResult.transformed, [], 'native workspace canvas and every ancestor must remain untransformed throughout the entrance');
+    assert.deepEqual(shellResult.ancestorAnimations, [], 'native canvas and its ancestors must have no opacity or other animation either');
+    assertBounded(shellResult.shellEntrance.animations, 220, 'desktop sidebar collapse');
+    assert.ok(shellResult.shellEntrance.animations.some(animation => animation.frames.some(frame => frame.width === '188px') && animation.frames.some(frame => frame.width === '68px')), 'sidebar collapse animates between overview and workspace widths');
+    assertBounded(shellResult.navEntrance.animations, 220, 'desktop navigation spacing');
+    assert.ok(shellResult.navEntrance.animations.some(animation => animation.frames.some(frame => frame.marginTop === '0px') && animation.frames.some(frame => frame.marginTop === '24px')), 'navigation spacing transitions into its workspace position');
+    assertBounded(shellResult.brandEntrance.animations, 220, 'desktop brand spacing');
+    assert.ok(shellResult.brandEntrance.animations.some(animation => animation.frames.some(frame => frame.gap === '8px') && animation.frames.some(frame => frame.gap === '0px')), 'brand spacing transitions into the compact workspace position');
+    assertBounded(shellResult.markEntrance.animations, 220, 'desktop brand mark');
+    assert.ok(shellResult.markEntrance.animations.some(animation => animation.frames.some(frame => frame.transform !== null && frame.transform !== 'none')), 'brand mark scale is animated with the shell');
+    for (const [index, label] of shellResult.labelEntrances.entries()) {
+      assertBounded(label.animations, 180, `desktop sidebar label ${index}`);
+      assertFadeOut(label.animations, `desktop sidebar label ${index}`);
+    }
+    assertBounded(shellResult.entrance.animations, 160, 'desktop toolbar entrance');
+    assertFade(shellResult.entrance.animations, 'desktop toolbar entrance');
+    assertOpacityOnly(shellResult.entrance.animations, 'desktop toolbar entrance');
+    assertLayout(shellResult.samples, 'page-workspace', 'desktop workspace shell entrance', wideWidth);
+    assert.ok(shellResult.samples.at(-1).sidebarWidth <= 69, 'sidebar reaches the compact workspace width');
+    assertClean(shellResult.final, 'desktop workspace shell settled');
+    assert.deepEqual(shellResult.markFinal.animations, [], 'brand mark animation releases its fill effect');
+    assert.equal(shellResult.markFinal.inlineTransform, '', 'brand mark has no inline transform residue');
+    passed('desktop workspace shell collapses and fades its labels while native canvas ancestors stay untouched');
+
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await evaluate("location.hash = 'overview'");
-    await until(() => evaluate("!document.getElementById('page-overview').hidden && document.getElementById('page-overview').getAnimations().length === 0"), 'desktop overview baseline');
+    await until(() => evaluate("document.body.dataset.page === 'overview' && !document.getElementById('page-overview').hidden && document.getElementById('page-overview').getAnimations().length === 0"), 'narrow desktop overview baseline');
     const result = await evaluate(`(async () => {
       const layout = ${LAYOUT}; const read = ${INSPECT};
       const samples = []; const transformed = []; const ancestorAnimations = [];
@@ -556,7 +631,7 @@ export async function runDesktopMotionChecks({ evaluate, send, until, passed }) 
     assertOpacityOnly(result.entrance.animations, 'desktop toolbar entrance');
     assertLayout(result.samples, 'page-workspace', 'desktop workspace entrance');
     assertClean(result.final, 'desktop workspace settled');
-    passed('desktop workspace/canvas ancestors never transform during navigation and retain a single non-overflowing page at 390px');
+    passed('narrow desktop workspace keeps native canvas ancestors still and retains a single non-overflowing page at 390px');
   } finally {
     await send('Emulation.setDeviceMetricsOverride', { width: saved.width, height: saved.height, deviceScaleFactor: 1, mobile: false });
   }
