@@ -13,6 +13,13 @@
 .desktop-mode .brand strong{font-size:16px}
 .desktop-mode .workspace-label{margin:24px 8px 12px}
 .desktop-mode .sidebar-bottom{padding-top:20px}
+.desktop-mode .sidebar-footer .text-button{white-space:nowrap;flex-shrink:0}
+@media(min-width:681px){
+  .desktop-mode .sidebar-footer{display:grid;grid-template-columns:minmax(0,1fr) auto 0px;gap:0;align-items:center}
+  .desktop-mode .sidebar-footer>span{grid-column:1;min-width:0;overflow:hidden;white-space:nowrap;padding-right:6px}
+  .desktop-mode .sidebar-footer .text-button{grid-column:2}
+  .desktop-mode[data-page="workspace"] .sidebar-footer{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}
+}
 .desktop-mode .local-note{padding:12px 4px}
 .desktop-mode .topbar{height:44px;padding:0 24px}
 .desktop-mode main{max-width:none}

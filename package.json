@@ -1,13 +1,18 @@
 {
   "name": "doubao-desk",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "description": "多主题豆包多账号桌面工作台",
   "author": "Doubao Desk Project",
   "license": "UNLICENSED",
-  "repository": { "type": "git", "url": "git+https://github.com/ljukuikl/doubao-desk.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ljukuikl/doubao-desk.git"
+  },
   "homepage": "https://github.com/ljukuikl/doubao-desk#readme",
-  "bugs": { "url": "https://github.com/ljukuikl/doubao-desk/issues" },
+  "bugs": {
+    "url": "https://github.com/ljukuikl/doubao-desk/issues"
+  },
   "main": "desktop/main.cjs",
   "scripts": {
     "start": "node desktop/launch.cjs",
@@ -29,19 +34,49 @@
     "electron": "45.6.1",
     "electron-builder": "26.18.0"
   },
-  "overrides": { "tar": "8.1.3" },
+  "overrides": {
+    "tar": "8.1.3"
+  },
   "build": {
     "appId": "local.doubaodesk.desktop",
     "productName": "Doubao Desk",
     "asar": true,
     "compression": "normal",
     "electronDist": "node_modules/electron/dist",
-    "directories": { "output": "release", "buildResources": "build" },
-    "files": ["index.html", "styles.css", "themes.css", "themes.js", "motion.css", "motion.js", "app.js", "model.js", "desktop/**/*.cjs", "build/icon.ico", "package.json"],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "index.html",
+      "styles.css",
+      "themes.css",
+      "themes.js",
+      "motion.css",
+      "motion.js",
+      "app.js",
+      "model.js",
+      "desktop/**/*.cjs",
+      "build/icon.ico",
+      "package.json"
+    ],
     "win": {
       "icon": "build/icon.ico",
       "executableName": "DoubaoDesk",
-      "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }]
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
     },
     "nsis": {
       "artifactName": "DoubaoDesk-${version}-Setup.${ext}",
@@ -52,9 +87,14 @@
       "createDesktopShortcut": "always",
       "shortcutName": "豆包工作台",
       "deleteAppDataOnUninstall": false,
-      "installerLanguages": ["zh_CN", "en_US"],
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ],
       "language": "2052"
     },
-    "portable": { "artifactName": "DoubaoDesk-${version}-Portable.${ext}" }
+    "portable": {
+      "artifactName": "DoubaoDesk-${version}-Portable.${ext}"
+    }
   }
 }

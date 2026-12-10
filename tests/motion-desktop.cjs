@@ -135,7 +135,7 @@ exports.run = async function ({ app, window, controller, store, ui, until, works
     await waitForMotion(ui, until);
     const navigationStart = events.length;
     const shellTransition = await ui(`return await (async () => {
-        const frames = []; let startedAt = null; let finishedAt = null;
+        const frames = []; let startedAt = null; let finishedAt = null; let geometryFinishedAt = null;
         const observer = new MutationObserver(() => {
           const transitioning = document.body.classList.contains('workspace-shell-transitioning');
           if (transitioning && startedAt === null) startedAt = Date.now();
@@ -150,14 +150,21 @@ exports.run = async function ({ app, window, controller, store, ui, until, works
           if (transitioning && startedAt === null) startedAt = Date.now();
           if (startedAt !== null && !transitioning && finishedAt === null) finishedAt = Date.now();
           const layoutProperties = ['width', 'flexBasis', 'height', 'margin', 'marginTop', 'marginBottom', 'gap', 'padding', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'];
-          const layoutAnimations = document.getAnimations().flatMap(animation => (animation.effect?.getKeyframes() || [])
-            .flatMap(keyframe => layoutProperties.filter(property => Object.hasOwn(keyframe, property))));
+          const geometryAnimations = document.getAnimations().map(animation => {
+            const properties = [...new Set((animation.effect?.getKeyframes() || [])
+              .flatMap(keyframe => layoutProperties.filter(property => Object.hasOwn(keyframe, property))))];
+            return { animation, properties, progress: animation.effect?.getComputedTiming().progress };
+          }).filter(item => item.properties.length);
+          const layoutAnimations = geometryAnimations.flatMap(item => item.properties);
+          if (transitioning && geometryAnimations.length && sidebarWidth <= 69
+            && geometryAnimations.every(item => item.progress === 1 || item.animation.playState === 'finished')
+            && geometryFinishedAt === null) geometryFinishedAt = Date.now();
           frames.push({ at: Date.now(), transitioning, sidebarWidth, layoutAnimations: [...new Set(layoutAnimations)] });
           await new Promise(resolve => requestAnimationFrame(resolve));
         }
         observer.disconnect();
         const rect = document.querySelector('.web-canvas').getBoundingClientRect();
-        return { startedAt, finishedAt, frames, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+        return { startedAt, geometryFinishedAt, finishedAt, frames, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
           activeAnimations: document.getAnimations().filter(animation => animation.playState === 'running').length,
           shellClass: document.body.classList.contains('workspace-shell-transitioning'),
           canvasBounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
@@ -167,20 +174,23 @@ exports.run = async function ({ app, window, controller, store, ui, until, works
       assert.ok(shellTransition.startedAt && shellTransition.finishedAt,
         `workspace shell transition must start and finish: ${JSON.stringify({ startedAt: shellTransition.startedAt, finishedAt: shellTransition.finishedAt, frameCount: shellTransition.frames.length, first: shellTransition.frames[0], last: shellTransition.frames.at(-1), shellClass: shellTransition.shellClass })}`);
       assert.ok(shellTransition.finishedAt - shellTransition.startedAt >= 180, 'workspace shell transition must have visible duration');
-      assert.ok(shellTransition.frames.length > 1 && shellTransition.frames[0].sidebarWidth <= 69, 'sidebar geometry takes its final width in the first transition frame');
-      assert.ok(shellTransition.frames.every(frame => frame.sidebarWidth <= 69), 'sidebar width stays stable throughout the fade');
-      assert.ok(shellTransition.frames.every(frame => frame.layoutAnimations.length === 0), 'workspace transition starts no layout-affecting animations');
+      assert.ok(shellTransition.frames.length > 1, 'workspace shell transition must expose multiple frames');
+      assert.ok(shellTransition.frames.some(frame => frame.sidebarWidth > 69 && frame.sidebarWidth < 187), 'sidebar width must visibly pass through intermediate widths');
+      assert.ok(shellTransition.frames.at(-1).sidebarWidth <= 69, 'sidebar reaches its final compact width');
+      assert.ok(shellTransition.frames.some(frame => frame.layoutAnimations.includes('width')), 'sidebar width interpolation is observable');
+      assert.ok(shellTransition.geometryFinishedAt, 'the shell exposes a measurable final-geometry frame before decoration cleanup');
       const transitionEvents = events.slice(navigationStart);
       const hiddenEvent = transitionEvents.find(event => event.id === first && event.method === 'setVisible' && !event.value);
       assert.ok(hiddenEvent, 'native web contents are hidden before their final canvas bounds are applied');
+      assert.ok(hiddenEvent.at <= shellTransition.startedAt, 'native web contents are hidden before the first animated geometry frame');
       const boundsWrites = transitionEvents.filter(event => event.id === first && event.method === 'setBounds');
       assert.equal(boundsWrites.length, 1, `native view receives one final bounds update, not per-animation-frame writes: ${JSON.stringify(boundsWrites)}`);
-      sameBounds(boundsWrites[0].value, shellTransition.canvasBounds, 'native restore while chrome fades');
+      sameBounds(boundsWrites[0].value, shellTransition.canvasBounds, 'native restore at settled canvas bounds');
       const restored = transitionEvents.find(event => event.id === first && event.method === 'setVisible' && event.value);
       assert.ok(restored, 'native web contents must be restored');
-      assert.ok(restored.at >= shellTransition.startedAt, 'native web contents stay hidden until the workspace page starts');
+      assert.ok(restored.at >= shellTransition.geometryFinishedAt, 'native web contents restore only after the sidebar and canvas geometry settle');
       assert.ok(restored.at > hiddenEvent.at, 'native web contents must be hidden before they are restored');
-      assert.ok(restored.at < shellTransition.finishedAt, 'native web contents restore after final bounds are ready without waiting for decorative fades');
+      assert.ok(restored.at < shellTransition.finishedAt, 'native page restores at final canvas bounds without waiting for decorative fades');
     } else {
       assert.equal(shellTransition.shellClass, false, 'reduced-motion navigation leaves no shell transition state');
       assert.equal(shellTransition.activeAnimations, 0, 'reduced-motion navigation runs no animations');
@@ -188,7 +198,7 @@ exports.run = async function ({ app, window, controller, store, ui, until, works
     await workspaceBounds(first);
     passed(reduced
       ? 'reduced-motion workspace navigation skips shell animation and restores final native bounds immediately'
-      : 'workspace transition avoids per-frame layout, hides the native page and restores it at final canvas bounds');
+      : 'workspace transition animates the sidebar after hiding native contents, then restores at final bounds before fades finish');
 
     await ui(`
       const probe = window.__deskMotionTest = { frames: 0, violations: [], themeFrames: [], round: null, observer: null };

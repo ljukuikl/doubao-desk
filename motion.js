@@ -6,7 +6,16 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
   const EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
-  const DURATIONS = Object.freeze({ page: 160, refresh: 140, open: 180, close: 120, theme: 220, workspaceShell: 320, workspaceLabels: 240, workspacePage: 280 });
+  // Keep label fills until the shell finishes; clearing a short fade early can
+  // flash text back while the containing sidebar is still moving.
+  const DURATIONS = Object.freeze({ page: 160, refresh: 140, open: 180, close: 120, theme: 220, workspaceShell: 240, workspaceLabels: 100, workspacePage: 280 });
+  const WORKSPACE_SHELL_PROPERTIES = Object.freeze(['width', 'flexBasis', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft']);
+  const WORKSPACE_NAV_PROPERTIES = Object.freeze(['marginTop', 'gap']);
+  const WORKSPACE_NAV_ITEM_PROPERTIES = Object.freeze(['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'minHeight']);
+  const WORKSPACE_SEPARATOR_PROPERTIES = Object.freeze(['marginTop', 'marginRight', 'marginBottom', 'marginLeft']);
+  const WORKSPACE_BRAND_PROPERTIES = Object.freeze(['gap', 'height']);
+  const WORKSPACE_FOOTER_PROPERTIES = Object.freeze(['height', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'gridTemplateColumns']);
+  const WORKSPACE_FOOTER_BUTTON_PROPERTIES = Object.freeze(['fontSize', 'lineHeight']);
   const WORKSPACE_LABELS = '.brand > span:last-child, .workspace-label, .local-note, .sidebar-footer > span, .main-nav .nav-item > span';
 
   function createMotion(win, doc = win.document) {
@@ -33,16 +42,17 @@
       const transition = workspaceShell;
       if (!transition) return;
       workspaceShell = null;
-      for (const element of transition.elements) stop(element);
+      win.clearTimeout(transition.timer);
       doc.body.classList.remove('workspace-shell-transitioning');
+      for (const element of transition.elements) stop(element);
     }
-    function play(element, frames, duration) {
+    function play(element, frames, duration, holdUntilGroupEnds = false) {
       stop(element);
       if (!element || reduced() || typeof element.animate !== 'function') return Promise.resolve();
       const animation = element.animate(frames, { duration, easing: EASING, fill: 'both' });
       const state = { animation, timer: null };
       active.set(element, state);
-      state.timer = win.setTimeout(() => {
+      state.timer = holdUntilGroupEnds ? null : win.setTimeout(() => {
         if (active.get(element) !== state) return;
         active.delete(element);
         win.clearTimeout(state.timer);
@@ -50,8 +60,12 @@
       }, duration + 120);
       return animation.finished.catch(() => {}).then(() => {
         if (active.get(element) !== state) return;
-        active.delete(element);
         win.clearTimeout(state.timer);
+        // Grouped shell effects keep their final keyframe until the state class
+        // is removed. This avoids opacity/spacing snapping back if one member
+        // finishes a frame before the rest of the shell group.
+        if (holdUntilGroupEnds) return;
+        active.delete(element);
         animation.cancel(); // Do not retain compositor layers or final inline styles.
       });
     }
@@ -65,21 +79,53 @@
       const workspaceTransition = desktopMode && previous
         && (desktopWorkspace || previous.id === 'page-workspace');
       const sidebar = workspaceTransition ? doc.querySelector('.sidebar') : null;
+      const mainNav = workspaceTransition ? doc.querySelector('.main-nav') : null;
+      const navItems = workspaceTransition ? [...doc.querySelectorAll('.main-nav .nav-item')] : [];
+      const navSeparator = workspaceTransition ? doc.querySelector('.main-nav .nav-separator') : null;
+      const brand = workspaceTransition ? doc.querySelector('.brand') : null;
+      const sidebarFooter = workspaceTransition ? doc.querySelector('.sidebar-footer') : null;
+      const footerButton = workspaceTransition ? doc.querySelector('.sidebar-footer .text-button') : null;
+      const workspaceLabel = workspaceTransition ? doc.querySelector('.workspace-label') : null;
+      const localNote = workspaceTransition ? doc.querySelector('.local-note') : null;
       const breadcrumbs = workspaceTransition ? doc.querySelector('.breadcrumbs') : null;
       const brandMark = workspaceTransition ? doc.querySelector('.brand-mark') : null;
       const animateShell = !!(sidebar && win.innerWidth > 680 && !reduced());
       const labels = animateShell ? [...doc.querySelectorAll(WORKSPACE_LABELS)] : [];
-      const interrupted = !!workspaceShell;
-      const startLabelOpacities = labels.map(label => interrupted
-        ? win.getComputedStyle(label).opacity
-        : desktopWorkspace ? '1' : '0');
-      const startBrandTransform = animateShell
-        ? interrupted
-          ? win.getComputedStyle(brandMark).transform
-          : previous.id === 'page-workspace' ? 'scale(0.82)' : win.innerWidth <= 940 ? 'scale(0.9)' : 'none'
+      const startStyle = animateShell ? win.getComputedStyle(sidebar) : null;
+      const startFrame = animateShell
+        ? Object.fromEntries(WORKSPACE_SHELL_PROPERTIES.map(property => [property, startStyle[property]]))
         : null;
+      const startLabelStyles = animateShell ? labels.map(label => {
+        const style = win.getComputedStyle(label);
+        return Object.fromEntries(['opacity', 'display', 'clipPath', 'height', 'paddingTop', 'paddingBottom', 'marginTop', 'marginBottom']
+          .map(property => [property, style[property]]));
+      }) : [];
+      const startNavStyle = animateShell ? win.getComputedStyle(mainNav) : null;
+      const startNavFrame = animateShell
+        ? Object.fromEntries(WORKSPACE_NAV_PROPERTIES.map(property => [property, startNavStyle[property]]))
+        : null;
+      const startNavItemFrames = animateShell ? navItems.map(item => {
+        const style = win.getComputedStyle(item);
+        return Object.fromEntries(WORKSPACE_NAV_ITEM_PROPERTIES.map(property => [property, style[property]]));
+      }) : [];
+      const startSeparatorStyle = animateShell ? win.getComputedStyle(navSeparator) : null;
+      const startSeparatorFrame = animateShell
+        ? Object.fromEntries(WORKSPACE_SEPARATOR_PROPERTIES.map(property => [property, startSeparatorStyle[property]]))
+        : null;
+      const startBrandStyle = animateShell ? win.getComputedStyle(brand) : null;
+      const startBrandFrame = animateShell
+        ? Object.fromEntries(WORKSPACE_BRAND_PROPERTIES.map(property => [property, startBrandStyle[property]]))
+        : null;
+      const startFooterStyle = animateShell ? win.getComputedStyle(sidebarFooter) : null;
+      const startFooterFrame = animateShell
+        ? Object.fromEntries(WORKSPACE_FOOTER_PROPERTIES.map(property => [property, startFooterStyle[property]]))
+        : null;
+      const startFooterButtonStyle = animateShell ? win.getComputedStyle(footerButton) : null;
+      const startFooterButtonFrame = animateShell
+        ? Object.fromEntries(WORKSPACE_FOOTER_BUTTON_PROPERTIES.map(property => [property, startFooterButtonStyle[property]]))
+        : null;
+      const startBrandTransform = animateShell ? win.getComputedStyle(brandMark).transform : null;
       cancelWorkspaceShell();
-      if (animateShell) doc.body.classList.add('workspace-shell-transitioning');
       update?.();
       lastPage = element;
       if (!previous || element.hidden || reduced()) {
@@ -89,37 +135,113 @@
       // Coordinate shell motion through renderer elements, then apply the final
       // measured canvas bounds to the native WebContentsView after it settles.
       if (workspaceTransition) {
-        const toolbarMotion = desktopWorkspace
-          ? play(element.querySelector('.web-toolbar'), [{ opacity: 0.42 }, { opacity: 1 }], DURATIONS.workspacePage)
-          : Promise.resolve();
-        const breadcrumbMotion = play(breadcrumbs, [{ opacity: 0.42 }, { opacity: 1 }], DURATIONS.workspacePage);
-        if (!animateShell) return Promise.all([toolbarMotion, breadcrumbMotion]);
+        const toolbar = desktopWorkspace ? element.querySelector('.web-toolbar') : null;
+        if (!animateShell) return Promise.all([
+          play(toolbar, [{ opacity: 0.42 }, { opacity: 1 }], DURATIONS.workspacePage),
+          play(breadcrumbs, [{ opacity: 0.42 }, { opacity: 1 }], DURATIONS.workspacePage),
+        ]);
 
-        // Keep the target frame derived from the layout breakpoint instead of
-        // forcing a synchronous style/layout read after page visibility changes.
+        // Animate shell geometry only while the native view is hidden. The app
+        // restores that view after layoutMotion settles at the final canvas box.
+        const endStyle = win.getComputedStyle(sidebar);
+        const endFrame = Object.fromEntries(WORKSPACE_SHELL_PROPERTIES.map(property => [property, endStyle[property]]));
+        const endNavStyle = win.getComputedStyle(mainNav);
+        const endNavFrame = Object.fromEntries(WORKSPACE_NAV_PROPERTIES.map(property => [property, endNavStyle[property]]));
+        const endNavItemFrames = navItems.map(item => {
+          const style = win.getComputedStyle(item);
+          return Object.fromEntries(WORKSPACE_NAV_ITEM_PROPERTIES.map(property => [property, style[property]]));
+        });
+        const endSeparatorStyle = win.getComputedStyle(navSeparator);
+        const endSeparatorFrame = Object.fromEntries(WORKSPACE_SEPARATOR_PROPERTIES.map(property => [property, endSeparatorStyle[property]]));
+        const endBrandStyle = win.getComputedStyle(brand);
+        const endBrandFrame = Object.fromEntries(WORKSPACE_BRAND_PROPERTIES.map(property => [property, endBrandStyle[property]]));
+        const endFooterStyle = win.getComputedStyle(sidebarFooter);
+        const endFooterFrame = Object.fromEntries(WORKSPACE_FOOTER_PROPERTIES.map(property => [property, endFooterStyle[property]]));
+        const endFooterButtonStyle = win.getComputedStyle(footerButton);
+        const endFooterButtonFrame = Object.fromEntries(WORKSPACE_FOOTER_BUTTON_PROPERTIES.map(property => [property, endFooterButtonStyle[property]]));
+        // Copy every target before starting any effect: starting the sidebar
+        // animation first would make subsequent reads measure its old width.
+        const endLabelStyles = labels.map(label => {
+          const style = win.getComputedStyle(label);
+          return Object.fromEntries(['height', 'paddingTop', 'paddingBottom', 'marginTop', 'marginBottom']
+            .map(property => [property, style[property]]));
+        });
         const endBrandTransform = desktopWorkspace
           ? 'scale(0.82)'
           : win.innerWidth <= 940 ? 'scale(0.9)' : 'none';
-        const toolbar = element.querySelector('.web-toolbar');
-        const transition = { elements: [brandMark, breadcrumbs, ...labels, toolbar], promise: null };
+        // Measure the true final layout with hidden labels actually removed.
+        // Only then expose their fade layers. Otherwise their intrinsic line
+        // height can leave a few extra pixels which disappear at cleanup.
+        doc.body.classList.add('workspace-shell-transitioning');
+        const transition = { elements: [sidebar, mainNav, ...navItems, navSeparator, brand, sidebarFooter, footerButton, brandMark, breadcrumbs, ...labels, toolbar], promise: null, timer: null };
         workspaceShell = transition;
+        transition.timer = win.setTimeout(() => {
+          if (workspaceShell === transition) cancelWorkspaceShell();
+        }, Math.max(DURATIONS.workspaceShell, DURATIONS.workspaceLabels, DURATIONS.workspacePage) + 120);
         const entering = desktopWorkspace;
-        const motions = [
-          play(brandMark, [{ transform: startBrandTransform }, { transform: endBrandTransform }], DURATIONS.workspaceShell),
-          ...labels.map((label, index) => {
-            const from = { opacity: startLabelOpacities[index] };
-            const to = { opacity: entering ? 0 : 1 };
-            return play(label, [from, to], DURATIONS.workspaceLabels);
-          }),
-          breadcrumbMotion,
-          toolbarMotion,
+        const startWidth = Number.parseFloat(startFrame.width);
+        const endWidth = Number.parseFloat(endFrame.width);
+        const widthDelta = Number.isFinite(startWidth) && Number.isFinite(endWidth) ? Math.abs(endWidth - startWidth) : 0;
+        const slotHideOffset = widthDelta > 0
+          ? Math.min(0.24, Math.max(0.16, (startWidth - 160) / widthDelta))
+          : 0.22;
+        const expandRevealOffset = widthDelta > 0
+          ? Math.min(0.72, Math.max(0, (154 - startWidth) / widthDelta))
+          : 0;
+        const layoutMotions = [
+          play(sidebar, [startFrame, endFrame], DURATIONS.workspaceShell, true),
+          play(mainNav, [startNavFrame, endNavFrame], DURATIONS.workspaceShell, true),
+          ...navItems.map((item, index) => play(item, [startNavItemFrames[index], endNavItemFrames[index]], DURATIONS.workspaceShell, true)),
+          play(navSeparator, [startSeparatorFrame, endSeparatorFrame], DURATIONS.workspaceShell, true),
+          play(brand, [startBrandFrame, endBrandFrame], DURATIONS.workspaceShell, true),
+          play(sidebarFooter, [startFooterFrame, endFooterFrame], DURATIONS.workspaceShell, true),
+          play(footerButton, [startFooterButtonFrame, endFooterButtonFrame], DURATIONS.workspaceShell, true),
         ];
-        transition.promise = Promise.all(motions).then(() => {
-          if (workspaceShell === transition) {
-            workspaceShell = null;
-            doc.body.classList.remove('workspace-shell-transitioning');
-          }
+        const decorationMotions = [
+          play(brandMark, [{ transform: startBrandTransform }, { transform: endBrandTransform }], DURATIONS.workspaceShell, true),
+          ...labels.map((label, index) => {
+            const startLabelStyle = startLabelStyles[index];
+            const endLabelStyle = endLabelStyles[index];
+            const hiddenAtStart = startLabelStyle.display === 'none' || startLabelStyle.clipPath === 'inset(50%)';
+            const startOpacity = hiddenAtStart ? 0 : startLabelStyle.opacity;
+            const startOpacityNum = Number(startOpacity) || 0;
+            const from = { opacity: startOpacity };
+            const to = { opacity: entering ? 0 : 1 };
+            const hasLayoutSlot = label === workspaceLabel || label === localNote;
+            if (hasLayoutSlot) {
+              // Keep intrinsic label width independent of the sidebar width.
+              // The shell clips the text; only the vertical slot is animated.
+              Object.assign(from, hiddenAtStart
+                ? { height: '0px', marginTop: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px' }
+                : { height: startLabelStyle.height, marginTop: startLabelStyle.marginTop, marginBottom: startLabelStyle.marginBottom, paddingTop: startLabelStyle.paddingTop, paddingBottom: startLabelStyle.paddingBottom });
+              Object.assign(to, entering
+                ? { height: '0px', marginTop: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px' }
+                : { height: endLabelStyle.height, marginTop: endLabelStyle.marginTop, marginBottom: endLabelStyle.marginBottom, paddingTop: endLabelStyle.paddingTop, paddingBottom: endLabelStyle.paddingBottom });
+            }
+            let frames = [from, to];
+            let duration = hasLayoutSlot ? DURATIONS.workspaceShell : DURATIONS.workspaceLabels;
+            if (entering) {
+              if (hasLayoutSlot && startOpacityNum > 0.05) frames = [from, { opacity: 0, offset: slotHideOffset }, to];
+            } else if (startOpacityNum < 0.05 && expandRevealOffset > 0.05) {
+              // Hold labels invisible until the sidebar opens enough room so
+              // text never clips mid-character or collides with the footer button.
+              duration = DURATIONS.workspaceShell;
+              frames = [from, { opacity: from.opacity, offset: expandRevealOffset }, to];
+            }
+            const animation = play(label, frames, duration, true);
+            if (hasLayoutSlot) layoutMotions.push(animation);
+            return animation;
+          }),
+          play(breadcrumbs, [{ opacity: 0.42 }, { opacity: 1 }], DURATIONS.workspacePage, true),
+          ...(desktopWorkspace
+            ? [play(toolbar, [{ opacity: 0.42 }, { opacity: 1 }], DURATIONS.workspacePage, true)]
+            : []),
+        ];
+        transition.layoutPromise = Promise.all(layoutMotions);
+        transition.promise = Promise.all([...layoutMotions, ...decorationMotions]).then(() => {
+          if (workspaceShell === transition) cancelWorkspaceShell();
         });
+        transition.promise.layoutSettled = transition.layoutPromise;
         return transition.promise;
       }
       // Full page fades composite large account grids/settings surfaces and can
@@ -191,9 +313,13 @@
       stopTheme();
     }
     media?.addEventListener?.('change', preferenceChanged);
+    // Fixed pixel keyframes must not survive a responsive breakpoint change.
+    // Cancellation releases layoutSettled at the new CSS geometry.
+    win.addEventListener?.('resize', cancelWorkspaceShell);
     function dispose() {
       disposed = true;
       media?.removeEventListener?.('change', preferenceChanged);
+      win.removeEventListener?.('resize', cancelWorkspaceShell);
       stopTheme();
       closing.clear();
       cancelWorkspaceShell();

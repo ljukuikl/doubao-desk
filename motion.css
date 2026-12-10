@@ -35,17 +35,15 @@
 .dialog.is-closing::backdrop { animation: desk-backdrop-out 120ms var(--motion-ease) both; }
 .dialog.is-closing { pointer-events: none; }
 
-/* The native page stays hidden during shell motion, then receives one final
-   canvas-aligned bounds update after the transition completes. */
+/* Keep nav labels measurable during the shell resize. Native bounds are restored
+   only after the layout animation reaches its final canvas box. */
 .desktop-mode.workspace-shell-transitioning .sidebar { overflow: hidden; }
-.desktop-mode.workspace-shell-transitioning .brand > span:last-child { display: block; }
-.desktop-mode.workspace-shell-transitioning .workspace-label { display: flex; }
-.desktop-mode.workspace-shell-transitioning .local-note { display: flex; }
-.desktop-mode.workspace-shell-transitioning .sidebar-footer > span { display: flex; }
-.desktop-mode.workspace-shell-transitioning .brand > span:last-child,
-.desktop-mode.workspace-shell-transitioning .workspace-label,
-.desktop-mode.workspace-shell-transitioning .local-note,
-.desktop-mode.workspace-shell-transitioning .sidebar-footer > span { white-space: nowrap; flex-shrink: 0; }
+.desktop-mode.workspace-shell-transitioning .sidebar-bottom { min-width: 0; overflow: hidden; }
+.desktop-mode.workspace-shell-transitioning .brand > span:last-child { display: block; white-space: nowrap; flex-shrink: 0; }
+.desktop-mode.workspace-shell-transitioning .workspace-label { display: flex; width: 145px; white-space: nowrap; flex-shrink: 0; overflow: hidden; }
+.desktop-mode.workspace-shell-transitioning .local-note { display: flex; width: 161px; flex-shrink: 0; overflow: hidden; }
+.desktop-mode.workspace-shell-transitioning .sidebar-footer > span { display: flex; white-space: nowrap; flex-shrink: 0; }
+.desktop-mode.workspace-shell-transitioning .main-nav .nav-item { min-width: 0; overflow: hidden; }
 .desktop-mode.workspace-shell-transitioning .main-nav .nav-item > span {
   position: static;
   width: auto;

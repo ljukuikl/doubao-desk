@@ -29,6 +29,7 @@ let chrome;
 let socket;
 let commandId = 0;
 let sessionId;
+let motionRecording = null;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function passed(name) { checks.push(name); console.log(`PASS ${name}`); }
 async function until(action, label, timeout = 12000) {
@@ -59,6 +60,31 @@ async function screenshot(name) {
   await evaluate('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
   const result = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(path.join(artifacts, name), Buffer.from(result.data, 'base64'));
+}
+async function captureMotionFrame(name) {
+  const result = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  await writeFile(path.join(artifacts, name), Buffer.from(result.data, 'base64'));
+  return name;
+}
+async function recordMotion(name, action) {
+  const frames = [];
+  motionRecording = frames;
+  await send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
+  let value;
+  try { value = await action(); }
+  finally {
+    await send('Page.stopScreencast');
+    motionRecording = null;
+  }
+  const files = [];
+  for (const [index, frame] of frames.entries()) {
+    const file = `sidebar-${name}-${String(index).padStart(3, '0')}.png`;
+    await writeFile(path.join(artifacts, file), Buffer.from(frame.data, 'base64'));
+    files.push({ file, timestamp: frame.metadata.timestamp });
+  }
+  await writeFile(path.join(artifacts, `sidebar-${name}-trace.json`), JSON.stringify({ ...value, paintedFrames: files }, null, 2));
+  assert.ok(files.length >= 2, `${name}: motion recording must contain multiple painted frames`);
+  return { value, frames: files };
 }
 async function selectPage(page) {
   await evaluate(`location.hash = ${JSON.stringify(page)}`);
@@ -106,6 +132,9 @@ try {
       if (!request) return;
       clearTimeout(request.timeout); pending.delete(message.id);
       if (message.error) request.reject(new Error(message.error.message)); else request.resolve(message.result || {});
+    } else if (message.method === 'Page.screencastFrame') {
+      if (motionRecording) motionRecording.push(message.params);
+      send('Page.screencastFrameAck', { sessionId: message.params.sessionId }).catch(() => {});
     } else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
     else if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') errors.push(message.params.entry.text);
     else if (message.method === 'Network.requestWillBeSent') {
@@ -216,7 +245,7 @@ try {
   assert.equal(await evaluate('document.activeElement.id'), 'account-search');
   passed('about dialog explains scope; Escape and search keyboard shortcut work');
   await checkDesktopThemeStorageIsolation({ evaluate, send, until, passed });
-  await runDesktopMotionChecks({ evaluate, send, until, passed });
+  const motionEvidence = await runDesktopMotionChecks({ evaluate, send, until, passed, captureFrame: captureMotionFrame, recordMotion });
   await send('Page.navigate', { url: new URL('../index.html', import.meta.url).href });
   await until(() => evaluate("document.readyState === 'complete' && document.querySelectorAll('.account-card').length === 6"), 'direct file preview');
   await evaluate("document.querySelector('[data-action=filter][data-group=工作]').click()");
@@ -226,7 +255,7 @@ try {
   assert.deepEqual(externalRequests, []);
   passed('no browser runtime/console errors and no external HTTP requests');
   const browserReport = finishReport(root, reportEvidence);
-  await writeFile(path.join(artifacts, 'browser-checks.json'), JSON.stringify({ result: motionFailures.length ? 'failed' : 'passed', evidence: browserReport, checks, errors, externalRequests, motionFailures, screenshots: ['01-overview.png', '02-list.png', '03-workspace.png', '04-settings.png', '05-mobile.png', ...themeScreenshots] }, null, 2));
+  await writeFile(path.join(artifacts, 'browser-checks.json'), JSON.stringify({ result: motionFailures.length ? 'failed' : 'passed', evidence: browserReport, checks, errors, externalRequests, motionFailures, sidebarMotion: motionEvidence.sidebarTrace, screenshots: ['01-overview.png', '02-list.png', '03-workspace.png', '04-settings.png', '05-mobile.png', ...themeScreenshots, ...motionEvidence.screenshots] }, null, 2));
   assert.deepEqual(motionFailures, [], 'browser motion regressions (full evidence: artifacts/browser-checks.json)');
   console.log(`\n${checks.length} browser checks passed. Screenshots: artifacts/`);
 } finally {

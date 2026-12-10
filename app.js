@@ -452,10 +452,11 @@
       const crossesWorkspace = !!previousPage && previousPage !== page
         && (previousPage === 'workspace' || page === 'workspace');
       const generation = navigationGeneration;
-      const nativeHide = crossesWorkspace ? requestWorkspace(null, true).catch(report) : Promise.resolve();
+      const nativeHide = crossesWorkspace ? requestWorkspace(null, true) : Promise.resolve();
+      if (crossesWorkspace) nativeHide.catch(report);
       if (crossesWorkspace) workspaceTransitioning = true;
 
-      const transition = motion.page($(`page-${page}`), () => {
+      const updatePage = () => {
         document.body.dataset.page = page;
         Object.keys(pages).forEach(name => { $(`page-${name}`).hidden = name !== page; });
         document.querySelectorAll('.nav-item').forEach(link => {
@@ -465,14 +466,27 @@
         });
         $('breadcrumb').textContent = pages[page];
         document.title = `${pages[page]} · 豆包工作台`;
-      });
-      // Sidebar fades are cosmetic; native contents only need the new page's
-      // settled canvas bounds. Do not keep the WebContentsView hidden for 320ms.
+      };
+      let shellMotion = null;
+      const startPageMotion = () => {
+        if (generation !== navigationGeneration) return Promise.resolve();
+        if (!shellMotion) shellMotion = motion.page($(`page-${page}`), updatePage);
+        return shellMotion;
+      };
+      // Hide native contents before changing shell geometry. Otherwise an IPC
+      // round-trip can leave the old-size web page covering the first frames.
+      const transition = crossesWorkspace ? nativeHide.then(startPageMotion) : startPageMotion();
       Promise.resolve(transition).catch(report);
 
       if (page !== 'workspace') requestWorkspace(null).catch(report);
       if (crossesWorkspace || workspaceTransitioning) {
-        Promise.all([nativeHide, new Promise(resolve => requestAnimationFrame(resolve))]).then(() => {
+        const layoutSettled = crossesWorkspace
+          ? nativeHide.then(() => {
+            const motion = startPageMotion();
+            return shellMotion?.layoutSettled || motion;
+          })
+          : Promise.resolve(shellMotion?.layoutSettled || shellMotion);
+        Promise.all([nativeHide, layoutSettled]).then(() => {
           if (generation !== navigationGeneration) return;
           workspaceTransitioning = false;
           requestWorkspace(workspacePayload()).catch(report);
