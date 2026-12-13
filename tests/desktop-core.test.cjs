@@ -7,8 +7,10 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {
-  DesktopStore, emptyState, requireAccountId, partitionFor, cleanAccount,
-  sanitizeState, atomicWrite, safeFilename, uniqueDownloadPath, isWebUrl, clampBounds,
+  DesktopStore, emptyState, emptyWorkspace, requireAccountId, partitionFor, cleanAccount,
+  sanitizeState, sanitizeWorkspace, sanitizeWindowBounds, fitWindowBoundsToDisplays,
+  clampSplitRatio, clampZoomFactor, normalizeStartUrl,
+  atomicWrite, safeFilename, uniqueDownloadPath, isWebUrl, clampBounds, MAX_WORKSPACE_PRESETS,
 } = require('../desktop/core.cjs');
 const {
   THEMES, DEFAULT_THEME, isThemeId, normalizeTheme, getTheme,
@@ -17,7 +19,7 @@ const {
 const temporaryDirectories = new Set();
 const UUID_ACCOUNT = /^acc-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const ACCOUNT_FIELDS = ['color', 'group', 'id', 'name', 'note', 'pinned'];
-const STATE_FIELDS = ['accounts', 'density', 'selectedAccountId', 'version'];
+const STATE_FIELDS = ['accounts', 'density', 'selectedAccountId', 'sortOrder', 'version'];
 const THEME_IDS = ['cream', 'graphite', 'blue', 'sage', 'violet'];
 const INVALID_THEME_IDS = [
   undefined, null, '', 'default', 'CREAM', ' cream', 'cream ', 'unknown',
@@ -106,7 +108,7 @@ test('theme helpers reject non-whitelisted values and consistently fall back to 
 test('real desktop state starts empty, returns fresh objects, and creates no data files on read', () => {
   const first = emptyState();
   assert.deepEqual(first, {
-    version: 2, accounts: [], selectedAccountId: null, density: 'comfortable',
+    version: 2, accounts: [], selectedAccountId: null, density: 'comfortable', sortOrder: 'pinned',
   });
   first.accounts.push(account());
   first.density = 'compact';
@@ -933,4 +935,286 @@ test('explicit local-test mode permits only HTTP localhost or 127.0.0.1 and does
     'javascript:alert(1)', 'data:text/plain,test',
   ]) assert.equal(isWebUrl(url, true), false, url);
   assert.equal(isWebUrl('https://example.com/', true), true);
+});
+
+test('split view configuration requires two accounts, auto-swaps conflicts, clamps ratio, and cleans up on account removal', () => {
+  const files = fixture();
+  const store = openStore(files);
+  const first = store.create({ name: '主账号' });
+  assert.throws(() => store.setSplitConfig({ enabled: true }), /至少需要 2 个账号/);
+  assert.equal(fs.existsSync(store.workspaceFile), false);
+
+  const second = store.create({ name: '副账号' });
+  const third = store.create({ name: '三号账号' });
+  store.setSplitConfig({ enabled: true, ratio: 0.9 });
+  assert.equal(store.workspace.splitEnabled, true);
+  assert.equal(store.workspace.secondaryAccountId, second.id);
+  assert.equal(store.workspace.splitRatio, 0.75);
+
+  // Selecting the secondary account in primary auto-swaps both panes.
+  store.select(second.id);
+  assert.equal(store.state.selectedAccountId, second.id);
+  assert.equal(store.workspace.secondaryAccountId, first.id);
+
+  // Selecting the primary account in secondary also auto-swaps cleanly.
+  store.setSecondaryAccount(second.id);
+  assert.equal(store.state.selectedAccountId, first.id);
+  assert.equal(store.workspace.secondaryAccountId, second.id);
+
+  store.swapSplitAccounts();
+  assert.equal(store.state.selectedAccountId, second.id);
+  assert.equal(store.workspace.secondaryAccountId, first.id);
+
+  store.setSplitConfig({ ratio: 0.1 });
+  assert.equal(store.workspace.splitRatio, 0.25);
+
+  const restarted = openStore(files);
+  assert.equal(restarted.workspace.splitEnabled, true);
+  assert.equal(restarted.workspace.secondaryAccountId, first.id);
+  assert.equal(restarted.workspace.splitRatio, 0.25);
+
+  // Removing the secondary account picks the remaining third account; removing down to 1 disables split.
+  restarted.remove(first.id);
+  assert.equal(restarted.workspace.splitEnabled, true);
+  assert.equal(restarted.workspace.secondaryAccountId, third.id);
+  restarted.remove(third.id);
+  assert.equal(restarted.workspace.splitEnabled, false);
+  assert.equal(restarted.workspace.secondaryAccountId, null);
+});
+
+test('per-account startUrl, zoomFactor, maxActiveViews, and windowBounds validate, clamp, and persist cleanly', () => {
+  const files = fixture();
+  const store = openStore(files);
+  const first = store.create({ name: '专属入口' });
+
+  for (const invalid of ['http://www.doubao.com/', 'javascript:alert(1)', 'file:///C:/test', 'not-a-url']) {
+    assert.throws(() => store.setAccountStartUrl(first.id, invalid), /https:\/\//);
+  }
+  store.setAccountStartUrl(first.id, ' https://www.doubao.com/chat/bot-123 ');
+  assert.equal(store.getAccountSettings(first.id).startUrl, 'https://www.doubao.com/chat/bot-123');
+  store.setAccountZoom(first.id, 2.5);
+  assert.equal(store.getAccountSettings(first.id).zoomFactor, 1.5);
+  store.setAccountZoom(first.id, 0.3);
+  assert.equal(store.getAccountSettings(first.id).zoomFactor, 0.75);
+
+  for (const invalidLimit of [0, 1, 5, 10, '3', NaN]) {
+    assert.throws(() => store.setMaxActiveViews(invalidLimit), /后台保活数量/);
+  }
+  store.setMaxActiveViews(6);
+  assert.equal(store.workspace.maxActiveViews, 6);
+
+  assert.throws(() => store.setWindowBounds({ width: 500, height: 500 }), /窗口尺寸/);
+  store.setWindowBounds({ x: 120.4, y: 80.6, width: 1500, height: 920, maximized: false });
+  const restarted = openStore(files);
+  assert.deepEqual(restarted.getAccountSettings(first.id), {
+    startUrl: 'https://www.doubao.com/chat/bot-123',
+    zoomFactor: 0.75,
+  });
+  assert.equal(restarted.workspace.maxActiveViews, 6);
+  assert.deepEqual(restarted.workspace.windowBounds, { x: 120, y: 81, width: 1500, height: 920, maximized: false });
+
+  // Clearing back to defaults prunes the per-account entry.
+  restarted.setAccountStartUrl(first.id, '');
+  restarted.setAccountZoom(first.id, 1);
+  assert.deepEqual(restarted.workspace.accountSettings, {});
+  assert.equal(clampSplitRatio(NaN), 0.5);
+  assert.equal(clampZoomFactor(NaN), 1);
+  assert.equal(normalizeStartUrl(''), '');
+  assert.equal(sanitizeWindowBounds(null), null);
+});
+
+test('fitWindowBoundsToDisplays preserves visible positions and rescues off-screen windows after monitor unplug', () => {
+  const workAreas = [{ x: 0, y: 0, width: 1920, height: 1040 }];
+  const visible = fitWindowBoundsToDisplays({ x: 100, y: 80, width: 1440, height: 960, maximized: false }, workAreas);
+  assert.deepEqual(visible, { x: 100, y: 80, width: 1440, height: 960, maximized: false });
+
+  const offscreen = fitWindowBoundsToDisplays({ x: 3200, y: 100, width: 1440, height: 960, maximized: true }, workAreas);
+  assert.deepEqual(offscreen, { x: 240, y: 40, width: 1440, height: 960, maximized: true });
+
+  const invalidWorkspace = fixture();
+  const file = path.join(invalidWorkspace.directory, 'workspace-v1.json');
+  fs.writeFileSync(file, '{ broken workspace json');
+  const recovered = openStore(invalidWorkspace);
+  assert.deepEqual(recovered.workspace, emptyWorkspace());
+  assert.equal(recovered.warnings.length, 1);
+  assert.throws(() => sanitizeWorkspace({ version: 2 }), /工作台配置版本/);
+});
+
+test('workspace presets save, apply and remove split layouts, survive restart, and reject removed accounts', () => {
+  const files = fixture();
+  const store = openStore(files);
+  const first = store.create({ name: '工作账号' });
+  const second = store.create({ name: '个人账号' });
+  store.setSplitConfig({ enabled: true, ratio: 0.63 });
+  const saved = store.saveWorkspacePreset('双屏工作');
+  const preset = saved.presets[0];
+  assert.equal(preset.name, '双屏工作');
+  assert.equal(preset.primaryAccountId, first.id);
+  assert.equal(preset.secondaryAccountId, second.id);
+  assert.equal(preset.splitEnabled, true);
+  assert.equal(preset.splitRatio, 0.63);
+
+  const applied = store.applyWorkspacePreset(preset.id);
+  assert.equal(store.state.selectedAccountId, first.id);
+  store.select(second.id);
+  store.setSplitConfig({ enabled: false });
+  const reapplied = store.applyWorkspacePreset(preset.id);
+  assert.equal(store.state.selectedAccountId, first.id);
+  assert.equal(applied.splitEnabled, true);
+  assert.equal(reapplied.splitEnabled, true);
+  assert.equal(applied.splitRatio, 0.63);
+  assert.equal(openStore(files).workspace.presets[0].id, preset.id);
+
+  store.remove(first.id);
+  assert.throws(() => store.applyWorkspacePreset(preset.id), /预设中的主账号已移除/);
+  store.removeWorkspacePreset(preset.id);
+  assert.deepEqual(store.workspace.presets, []);
+  assert.throws(() => store.removeWorkspacePreset(preset.id), /工作台预设不存在/);
+  assert.throws(() => store.saveWorkspacePreset(''), /预设名称/);
+  for (let index = 0; index < MAX_WORKSPACE_PRESETS; index++) store.saveWorkspacePreset(`预设 ${index}`);
+  assert.throws(() => store.saveWorkspacePreset('超出上限'), /最多保存/);
+});
+
+test('backup preview and restore validate payload, omit session/download data, and persist all selected settings', () => {
+  const files = fixture();
+  const store = openStore(files);
+  const first = store.create({ name: '备份账号', group: '工作', note: '应随备份恢复' });
+  store.setTheme('violet');
+  store.setDownloadDirectory(path.join(files.root, '原下载目录'));
+  store.saveWorkspacePreset('备份预设');
+  const backup = path.join(files.root, 'desk-backup.json');
+  store.createBackup(backup);
+  const content = fs.readFileSync(backup, 'utf8');
+  assert.match(content, /doubao-desk-backup/);
+  assert.doesNotMatch(content, /isolation_probe|downloads-v1\.json|sessionStorage/i);
+  assert.deepEqual(JSON.parse(content).state, store.state);
+  assert.equal(Object.hasOwn(JSON.parse(content), 'cookies'), false);
+  assert.equal(Object.hasOwn(JSON.parse(content), 'downloads'), false);
+  const preview = store.previewBackup(backup);
+  assert.deepEqual({ ...preview, digest: undefined }, { accounts: 1, theme: 'violet', downloadsPath: path.join(files.root, '原下载目录'), presets: 1, digest: undefined });
+  assert.match(preview.digest, /^[a-f0-9]{64}$/);
+
+  store.update({ id: first.id, name: '后来修改' });
+  store.setTheme('sage');
+  store.setDownloadDirectory(path.join(files.root, '后来下载目录'));
+  const other = store.create({ name: '后来新增' });
+  store.restoreBackup(backup);
+  assert.equal(store.find(first.id).name, '备份账号');
+  assert.equal(store.state.accounts.some(account => account.id === other.id), false);
+  assert.equal(store.theme, 'violet');
+  assert.equal(store.downloadsPath, path.join(files.root, '原下载目录'));
+  assert.equal(store.workspace.presets[0].name, '备份预设');
+  assert.equal(store.downloads.length, 0, 'restore must not import the download history');
+  const reopened = openStore(files);
+  assert.equal(reopened.find(first.id).name, '备份账号');
+  assert.equal(reopened.theme, 'violet');
+  assert.equal(reopened.workspace.presets[0].name, '备份预设');
+
+  const badBackup = path.join(files.root, 'bad-backup.json');
+  fs.writeFileSync(badBackup, JSON.stringify({ format: 'wrong', version: 1 }));
+  const before = fs.readFileSync(store.accountsFile);
+  assert.throws(() => store.restoreBackup(badBackup), /格式或版本/);
+  assert.deepEqual(fs.readFileSync(store.accountsFile), before);
+});
+
+test('cross-directory restore keeps workspace references and the destination download history', () => {
+  const files = fixture();
+  const source = openStore(files);
+  const first = source.create({ name: '工作' });
+  const second = source.create({ name: '资料' });
+  source.select(second.id);
+  source.setSortOrder('recent');
+  source.setAccountStartUrl(first.id, 'https://www.doubao.com/chat/');
+  source.setAccountZoom(second.id, 1.25);
+  source.setSplitConfig({ enabled: true, secondaryAccountId: first.id, ratio: 0.64 });
+  source.saveWorkspacePreset('双屏');
+  source.downloads = [download(files, second.id, { state: 'completed' })];
+  source.saveDownloads();
+  const backup = path.join(files.root, 'export.json');
+  source.createBackup(backup);
+  for (const existing of [false, true]) {
+    const targetFiles = fixture();
+    const target = openStore(targetFiles);
+    if (existing) {
+      const local = target.create({ name: '原账号' });
+      target.downloads = [download(targetFiles, local.id, { state: 'completed' })];
+      target.saveDownloads();
+    }
+    const history = structuredClone(target.downloads);
+    target.restoreBackup(backup);
+    for (const store of [target, openStore(targetFiles)]) {
+      assert.deepEqual(store.state, source.state);
+      assert.deepEqual(store.workspace, source.workspace);
+      assert.deepEqual(store.downloads, history);
+    }
+  }
+});
+
+test('restore rolls back existing and newly created files after a failed configuration write', t => {
+  const files = fixture();
+  const source = openStore(files);
+  source.create({ name: '备份账号' });
+  source.setTheme('violet');
+  source.saveWorkspacePreset('导入布局');
+  const backup = path.join(files.root, 'export.json');
+  source.createBackup(backup);
+  const rename = fs.renameSync;
+  let blocked;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === blocked) throw new Error('模拟目标文件被占用');
+    return rename(from, to);
+  });
+  for (const existing of [true, false]) {
+    const targetFiles = fixture();
+    const target = openStore(targetFiles);
+    if (existing) {
+      target.create({ name: '本机账号' });
+      target.setTheme('sage');
+      target.saveWorkspacePreset('本机布局');
+    }
+    const snapshot = () => ({ state: target.state, workspace: target.workspace, theme: target.theme, downloadsPath: target.downloadsPath });
+    const disk = () => fs.readdirSync(target.directory).sort().map(name => [name, fs.readFileSync(path.join(target.directory, name))]);
+    const before = structuredClone(snapshot());
+    const originals = disk();
+    for (blocked of [target.preferencesFile, target.workspaceFile]) {
+      assert.throws(() => target.restoreBackup(backup), /模拟目标文件被占用/);
+      assert.deepEqual(snapshot(), before);
+      assert.deepEqual(disk(), originals);
+    }
+  }
+});
+
+test('data-file corruption backups never overwrite earlier evidence and warnings list each copy', () => {
+  const files = fixture();
+  const source = path.join(files.directory, 'accounts-v2.json');
+  fs.writeFileSync(source, '{ invalid state');
+  const first = openStore(files);
+  const firstBackup = first.warnings[0].match(/已备份到 (.+?)。/)?.[1];
+  assert.ok(firstBackup && fs.readFileSync(firstBackup, 'utf8') === '{ invalid state');
+  const second = openStore(files);
+  const secondBackup = second.warnings[0].match(/已备份到 (.+?)。/)?.[1];
+  assert.ok(secondBackup && secondBackup !== firstBackup);
+  assert.equal(fs.readFileSync(firstBackup, 'utf8'), '{ invalid state');
+  assert.equal(fs.readFileSync(secondBackup, 'utf8'), '{ invalid state');
+});
+
+test('removeDownload and clearDownloads protect active downloads and persist atomically', () => {
+  const files = fixture();
+  const store = openStore(files);
+  const owner = store.create({ name: '下载管理' });
+  const active = download(files, owner.id, { state: 'progressing', filename: 'active.zip' });
+  const done = download(files, owner.id, { state: 'completed', filename: 'done.png' });
+  const failed = download(files, owner.id, { state: 'interrupted', filename: 'failed.pdf' });
+  store.downloads = [active, done, failed];
+  store.saveDownloads();
+
+  assert.throws(() => store.removeDownload(active.id), /取消正在进行的下载/);
+  store.removeDownload(done.id);
+  assert.deepEqual(store.downloads.map(item => item.id), [active.id, failed.id]);
+  assert.equal(openStore(files).downloads.length, 2);
+
+  const removed = store.clearDownloads(() => true);
+  assert.equal(removed, 1);
+  assert.deepEqual(store.downloads.map(item => item.id), [active.id]);
+  assert.equal(openStore(files).downloads.length, 1);
 });

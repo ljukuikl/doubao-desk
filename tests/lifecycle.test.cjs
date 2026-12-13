@@ -97,6 +97,8 @@ function navigationFixture() {
       contents.isDestroyed = () => contents.destroyed;
       contents.getURL = () => contents.url || '';
       contents.getTitle = () => 'Loaded page';
+      contents.setZoomFactor = value => { contents.zoomFactor = value; };
+      contents.getZoomFactor = () => contents.zoomFactor ?? 1;
       contents.close = () => { contents.destroyed = true; };
       contents.loadURL = () => new Promise((resolve, reject) => { loads.push({ resolve, reject, contents }); });
     }
@@ -111,7 +113,12 @@ function navigationFixture() {
     isMinimized: () => false,
     getContentBounds: () => ({ width: 1000, height: 800 }),
     contentView: { addChildView() {}, removeChildView() {} }
-  }, { state: { accounts: [account] }, find: () => account });
+  }, {
+    state: { accounts: [account], selectedAccountId: account.id },
+    workspace: core.emptyWorkspace(),
+    find: () => account,
+    getAccountSettings: () => ({ startUrl: '', zoomFactor: 1 }),
+  });
   controller.configureRemote = () => {};
   controller.remotePreferences = () => ({});
   controller.publish = () => {};

@@ -46,7 +46,7 @@ function readLayout() {
     prompt: box('#account-grid .no-results'), promptAdd: box('#account-grid .no-results [data-action="add"]'),
     cards: [...document.querySelectorAll('#account-grid .account-card')].map(card => ({ ...box(card), id: card.dataset.accountId, nameFont: box(card.querySelector('.account-name'))?.fontSize, noteFont: box(card.querySelector('.card-note'))?.fontSize, openFont: box(card.querySelector('.open-account'))?.fontSize })),
     downloads: { panel: box('#desktop-downloads .empty-panel'), button: box('#desktop-downloads [data-action="go-workspace"]'), count: document.querySelector('#downloads-count')?.textContent, rows: document.querySelectorAll('#desktop-downloads .download-item').length },
-    settingsCards: [...document.querySelectorAll('#page-settings .settings-card')].map(card => ({ ...box(card), contents: [...card.querySelectorAll('.setting-row, .directory-path, button')].map(box) })),
+    settingsCards: [...document.querySelectorAll('#page-settings .settings-card:not([hidden])')].map(card => ({ id: card.id, ...box(card), contents: [...card.querySelectorAll('.setting-row, .directory-path, button')].map(box) })),
     dialogOpen: Boolean(document.querySelector('dialog[open]')),
   };
 }
@@ -193,7 +193,7 @@ exports.run = async function ({ app, window, controller, store, artifacts, ui, u
   const settings = async label => {
     const metrics = await measure();
     assert.equal(metrics.page, 'settings');
-    assert.equal(metrics.settingsCards.length, 2);
+    assert.equal(metrics.settingsCards.length, 4);
     noOverflow(metrics);
     for (const card of metrics.settingsCards) {
       assert.ok(card.shown);
@@ -206,7 +206,11 @@ exports.run = async function ({ app, window, controller, store, artifacts, ui, u
     }
     if (metrics.viewport.width >= 1280) {
       const [first, second] = metrics.settingsCards;
-      assert.ok(Math.abs(first.y - second.y) <= 2 && second.x >= first.right - 1, 'The two settings cards are not side by side at >=1280px');
+      const extras = metrics.settingsCards.slice(2);
+      assert.ok(Math.abs(first.y - second.y) <= 2 && second.x >= first.right - 1, 'The original settings cards are not side by side at >=1280px');
+      assert.equal(extras.length, 2, 'Only the visible preset and backup cards should be counted without data warnings');
+      assert.ok(extras.every(card => card.x >= 0 && card.right <= metrics.viewport.width + 1), 'A desktop data-tool card exceeds the viewport');
+      assert.ok(Math.abs(extras[0].y - extras[1].y) <= 2 && extras[1].x >= extras[0].right - 1, 'Preset and backup cards are not side by side at >=1280px');
     }
     report.measurements[label] = metrics;
     return metrics;

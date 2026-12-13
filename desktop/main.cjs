@@ -1,10 +1,10 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, Menu, nativeTheme } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, Menu, nativeTheme, clipboard, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { DesktopStore, partitionFor, clampBounds, isWebUrl, uniqueDownloadPath } = require('./core.cjs');
+const { DesktopStore, partitionFor, clampBounds, isWebUrl, uniqueDownloadPath, normalizeStartUrl, fitWindowBoundsToDisplays, requireDownloadId } = require('./core.cjs');
 const { getTheme } = require('../themes.js');
 const { runCleanup } = require('./lifecycle.cjs');
 
@@ -32,21 +32,78 @@ class DeskController {
     this.popups = new Map();
     this.runtime = {};
     this.reservedDownloads = new Set();
+    this.activeDownloads = new Map();
     this.activeId = null;
+    this.activeIds = [];
+    this.hibernated = new Set();
     this.request = null;
     this.busy = new Set();
     this.closing = false;
     this.disposal = null;
     this.downloadTimer = null;
   }
+  sendShortcut(payload) {
+    if (!this.closing && !this.window.isDestroyed() && !this.window.webContents.isDestroyed()) {
+      this.window.webContents.send('desk:shortcut', payload);
+    }
+  }
+  bindShortcuts(contents, isRemote = false) {
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || this.closing) return;
+      const mod = input.control || input.meta;
+      const key = String(input.key || '');
+      const lower = key.toLowerCase();
+      let payload = null;
+      if (mod && !input.alt && !input.shift && lower === 'k' && !input.isAutoRepeat) payload = { action: 'quick-switch' };
+      else if (mod && !input.alt && !input.shift && /^[1-9]$/.test(key) && !input.isAutoRepeat) payload = { action: 'select-index', index: Number(key) - 1 };
+      else if (mod && !input.alt && key === 'Tab' && !input.isAutoRepeat) payload = { action: input.shift ? 'cycle-prev' : 'cycle-next' };
+      else if (mod && !input.alt && !input.shift && lower === 'b' && !input.isAutoRepeat) payload = { action: 'toggle-rail' };
+      else if ((!mod && !input.alt && !input.shift && key === 'F5' && !input.isAutoRepeat) || (isRemote && mod && !input.alt && !input.shift && lower === 'r' && !input.isAutoRepeat)) payload = { action: 'reload' };
+      else if (!mod && input.alt && !input.shift && key === 'ArrowLeft' && !input.isAutoRepeat) payload = { action: 'go-back' };
+      else if (!mod && input.alt && !input.shift && key === 'ArrowRight' && !input.isAutoRepeat) payload = { action: 'go-forward' };
+      else if (mod && !input.alt && (key === '=' || key === '+')) payload = { action: 'zoom-in' };
+      else if (mod && !input.alt && key === '-') payload = { action: 'zoom-out' };
+      else if (mod && !input.alt && key === '0' && !input.isAutoRepeat) payload = { action: 'zoom-reset' };
+      if (!payload) return;
+      event.preventDefault();
+      this.sendShortcut(payload);
+    });
+  }
   snapshot() {
-    return { state: this.store.state, runtime: { ...this.runtime }, downloads: [...this.store.downloads], app: { version: app.getVersion(), dataPath: app.getPath('userData'), downloadsPath: this.store.downloadsPath, theme: this.store.theme, warnings: [...this.store.warnings] } };
+    const downloads = this.store.downloads.map(item => ({
+      ...item,
+      fileExists: item.state === 'progressing' ? true : fs.existsSync(item.path),
+    }));
+    return {
+      state: this.store.state,
+      runtime: { ...this.runtime },
+      downloads,
+      workspace: {
+        ...this.store.workspace,
+        activeViewIds: [...this.entries.keys()],
+      },
+      app: { version: app.getVersion(), dataPath: app.getPath('userData'), downloadsPath: this.store.downloadsPath, theme: this.store.theme, warnings: [...this.store.warnings] },
+    };
   }
   publish() {
     if (!this.closing && !this.window.isDestroyed() && !this.window.webContents.isDestroyed()) this.window.webContents.send('desk:changed', this.snapshot());
   }
   account(id) { if (this.busy.has(id)) throw new Error('这个账号正在清理，请稍后重试。'); return this.store.find(id); }
-  status(id, value) { if (!this.store.state.accounts.some(a => a.id === id) || this.closing) return; this.runtime[id] = { phase: 'idle', title: '', url: '', error: '', ...this.runtime[id], ...value }; this.publish(); }
+  startUrlFor(id) {
+    const custom = this.store.getAccountSettings(id).startUrl;
+    return custom && isWebUrl(custom, this.allowLocal) ? custom : this.homeUrl;
+  }
+  navMeta(contents) {
+    const history = contents?.navigationHistory;
+    const canGoBack = typeof history?.canGoBack === 'function' ? history.canGoBack() : (typeof contents?.canGoBack === 'function' ? contents.canGoBack() : false);
+    const canGoForward = typeof history?.canGoForward === 'function' ? history.canGoForward() : (typeof contents?.canGoForward === 'function' ? contents.canGoForward() : false);
+    return { canGoBack: Boolean(canGoBack), canGoForward: Boolean(canGoForward) };
+  }
+  status(id, value) {
+    if (!this.store.state.accounts.some(a => a.id === id) || this.closing) return;
+    this.runtime[id] = { phase: 'idle', title: '', url: '', error: '', canGoBack: false, canGoForward: false, hibernated: this.hibernated.has(id), ...this.runtime[id], ...value };
+    this.publish();
+  }
   getSession(id) {
     this.account(id);
     if (this.sessions.has(id)) return this.sessions.get(id);
@@ -103,8 +160,13 @@ class DeskController {
   }
   ensureView(id) {
     this.account(id);
+    this.hibernated.delete(id);
     let entry = this.entries.get(id);
-    if (entry && !entry.view.webContents.isDestroyed()) { entry.usedAt = Date.now(); return entry; }
+    if (entry && !entry.view.webContents.isDestroyed()) {
+      entry.usedAt = Date.now();
+      entry.view.webContents.setZoomFactor(this.store.getAccountSettings(id).zoomFactor);
+      return entry;
+    }
     const view = new WebContentsView({ webPreferences: this.remotePreferences(id) });
     view.setBackgroundColor('#ffffff');
     view.setVisible(false);
@@ -113,37 +175,52 @@ class DeskController {
     this.window.contentView.addChildView(view);
     const contents = view.webContents;
     this.configureRemote(contents, id);
+    this.bindShortcuts(contents, true);
+    const applySavedZoom = () => {
+      if (!contents.isDestroyed()) contents.setZoomFactor(this.store.getAccountSettings(id).zoomFactor);
+    };
+    applySavedZoom();
     const current = () => !this.closing && this.entries.get(id) === entry && !contents.isDestroyed();
     contents.on('did-start-navigation', (event, url, sameDocument, isMainFrame) => {
-      if (current() && (event.isMainFrame ?? isMainFrame) && !(event.isSameDocument ?? sameDocument)) { entry.httpStatus = 0; this.status(id, { phase: 'loading', url: event.url || url, error: '' }); }
+      if (current() && (event.isMainFrame ?? isMainFrame) && !(event.isSameDocument ?? sameDocument)) { entry.httpStatus = 0; this.status(id, { phase: 'loading', url: event.url || url, error: '', hibernated: false, ...this.navMeta(contents) }); }
     });
     contents.on('did-navigate', (_event, url, code) => {
       if (!current()) return;
       entry.httpStatus = code;
-      if (code >= 400) { view.setVisible(false); this.status(id, { phase: 'error', url, httpStatus: code, error: `网页服务器返回 HTTP ${code}。请重试或检查网络。` }); }
-      else this.status(id, { url, httpStatus: code });
+      applySavedZoom();
+      if (code >= 400) { view.setVisible(false); this.status(id, { phase: 'error', url, httpStatus: code, error: `网页服务器返回 HTTP ${code}。请重试或检查网络。`, ...this.navMeta(contents) }); }
+      else this.status(id, { url, httpStatus: code, ...this.navMeta(contents) });
     });
-    const markLoaded = () => { if (!current() || entry.httpStatus >= 400 || this.runtime[id]?.phase === 'error' || !isWebUrl(contents.getURL(), this.allowLocal)) return; this.status(id, { phase: 'loaded', url: contents.getURL(), title: contents.getTitle().slice(0, 120), error: '' }); if (this.activeId === id && this.request?.visible) this.applyBounds(); };
+    const markLoaded = () => {
+      if (!current() || entry.httpStatus >= 400 || this.runtime[id]?.phase === 'error' || !isWebUrl(contents.getURL(), this.allowLocal)) return;
+      applySavedZoom();
+      this.status(id, { phase: 'loaded', url: contents.getURL(), title: contents.getTitle().slice(0, 120), error: '', hibernated: false, ...this.navMeta(contents) });
+      if (this.activeIds.includes(id) && this.request?.visible) this.applyBounds();
+    };
     contents.on('dom-ready', markLoaded);
     contents.on('did-finish-load', markLoaded);
-    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (current() && isMainFrame) this.status(id, { url }); });
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (current() && isMainFrame) this.status(id, { url, ...this.navMeta(contents) }); });
     contents.on('page-title-updated', (_event, title) => { if (current()) this.status(id, { title: title.slice(0, 120) }); });
     contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       if (!current() || !isMainFrame || code === -3) return;
       view.setVisible(false);
-      this.status(id, { phase: 'error', url, error: `页面加载失败：${description}（${code}）` });
+      this.status(id, { phase: 'error', url, error: `页面加载失败：${description}（${code}）`, ...this.navMeta(contents) });
     });
     contents.on('render-process-gone', (_event, details) => { if (!current()) return; view.setVisible(false); this.status(id, { phase: 'error', error: `页面进程已退出：${details.reason}。请点击刷新。` }); });
-    this.status(id, { phase: 'loading', url: this.homeUrl, error: '' });
+    const startUrl = this.startUrlFor(id);
+    this.status(id, { phase: 'loading', url: startUrl, error: '', hibernated: false });
     // Navigation events own load/error state. A loadURL promise can reject after
     // a refresh or view replacement; its cancellation must not poison the new page.
-    contents.loadURL(this.homeUrl).catch(() => {});
-    this.pruneViews(id);
+    contents.loadURL(startUrl).catch(() => {});
+    this.pruneViews([id]);
     return entry;
   }
-  pruneViews(keepId) {
-    while (this.entries.size > 3) {
-      const oldest = [...this.entries].filter(([id]) => id !== keepId && id !== this.activeId).sort((a, b) => a[1].usedAt - b[1].usedAt)[0];
+  pruneViews(keepIds = []) {
+    const keepList = Array.isArray(keepIds) ? keepIds : [keepIds];
+    const protectedIds = new Set([...keepList, ...this.activeIds].filter(Boolean));
+    const limit = Math.max(this.store.workspace.maxActiveViews || 3, protectedIds.size);
+    while (this.entries.size > limit) {
+      const oldest = [...this.entries].filter(([id]) => !protectedIds.has(id)).sort((a, b) => a[1].usedAt - b[1].usedAt)[0];
       if (!oldest) break;
       this.closeView(oldest[0]);
     }
@@ -157,37 +234,161 @@ class DeskController {
     if (!this.window.isDestroyed()) attempt(`移除 ${id} 网页视图`, () => this.window.contentView.removeChildView(entry.view));
     if (!entry.view.webContents.isDestroyed()) attempt(`关闭 ${id} 网页进程`, () => entry.view.webContents.close({ waitForBeforeUnload: false }));
     this.entries.delete(id);
-    if (this.activeId === id) this.activeId = null;
-    if (this.runtime[id]) this.runtime[id] = { ...this.runtime[id], phase: 'idle', error: '' };
+    this.activeIds = this.activeIds.filter(active => active !== id);
+    this.activeId = this.activeIds[0] ?? null;
+    if (this.runtime[id]) this.runtime[id] = { ...this.runtime[id], phase: 'idle', error: '', canGoBack: false, canGoForward: false, hibernated: this.hibernated.has(id) };
     if (failures.length) throw new AggregateError(failures, `账号「${id}」的网页清理未全部完成：${failures.map(error => error.message).join('；')}`);
   }
   applyBounds() {
-    const entry = this.entries.get(this.activeId);
-    if (!entry || !this.request?.visible || this.closing) return;
+    if (!this.request?.visible || this.closing) return;
     const { width, height } = this.window.getContentBounds();
-    const bounds = clampBounds(this.request.bounds, { width, height });
-    if (!bounds) { entry.view.setVisible(false); return; }
-    entry.view.setBounds(bounds);
-    entry.view.setVisible(this.runtime[this.activeId]?.phase !== 'error' && !this.window.isMinimized());
+    const minimized = this.window.isMinimized();
+    for (const pane of this.request.panes || []) {
+      const entry = this.entries.get(pane.accountId);
+      if (!entry) continue;
+      const bounds = clampBounds(pane.bounds, { width, height });
+      if (!bounds || minimized || this.runtime[pane.accountId]?.phase === 'error' || this.hibernated.has(pane.accountId)) {
+        entry.view.setVisible(false);
+        continue;
+      }
+      entry.view.setBounds(bounds);
+      entry.view.setVisible(true);
+    }
   }
   showWorkspace(request) {
     if (!request || typeof request !== 'object') throw new Error('网页工作区参数无效。');
     if (!request.visible) { this.hideWorkspace(); return; }
-    this.account(request.accountId);
-    if (!request.bounds || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(request.bounds[key]))) throw new Error('网页工作区位置无效。');
-    for (const [id, entry] of this.entries) if (id !== request.accountId) entry.view.setVisible(false);
-    this.activeId = request.accountId;
-    this.request = { accountId: request.accountId, bounds: { ...request.bounds }, visible: true };
-    this.ensureView(request.accountId);
+    const rawPanes = Array.isArray(request.panes)
+      ? request.panes
+      : [{ accountId: request.accountId, bounds: request.bounds }];
+    const panes = [];
+    const seen = new Set();
+    for (const raw of rawPanes.slice(0, 2)) {
+      if (!raw || typeof raw !== 'object') throw new Error('网页工作区参数无效。');
+      this.account(raw.accountId);
+      if (!raw.bounds || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(raw.bounds[key]))) throw new Error('网页工作区位置无效。');
+      if (seen.has(raw.accountId)) continue;
+      seen.add(raw.accountId);
+      panes.push({ accountId: raw.accountId, bounds: { ...raw.bounds } });
+    }
+    const visibleIds = new Set(panes.map(pane => pane.accountId));
+    for (const [id, entry] of this.entries) if (!visibleIds.has(id)) entry.view.setVisible(false);
+    this.activeIds = panes.map(pane => pane.accountId);
+    this.activeId = this.activeIds[0] ?? null;
+    this.request = {
+      visible: panes.length > 0,
+      accountId: this.activeId,
+      bounds: panes[0] ? { ...panes[0].bounds } : null,
+      panes,
+    };
+    for (const pane of panes) this.ensureView(pane.accountId);
     this.applyBounds();
   }
   hideWorkspace() { for (const entry of this.entries.values()) entry.view.setVisible(false); if (this.request) this.request.visible = false; }
-  reloadAccount(id) { const entry = this.ensureView(id); this.status(id, { phase: 'loading', error: '' }); if (entry.view.webContents.getURL()) entry.view.webContents.reload(); else entry.view.webContents.loadURL(this.homeUrl).catch(() => {}); this.applyBounds(); }
+  reloadAccount(id) {
+    this.hibernated.delete(id);
+    const entry = this.ensureView(id);
+    this.status(id, { phase: 'loading', error: '', hibernated: false });
+    if (entry.view.webContents.getURL()) entry.view.webContents.reload();
+    else entry.view.webContents.loadURL(this.startUrlFor(id)).catch(() => {});
+    this.applyBounds();
+  }
+  navigateAccount(value) {
+    const id = value?.id;
+    const action = value?.action;
+    this.account(id);
+    if (!['back', 'forward', 'home'].includes(action)) throw new Error('不支持的网页导航操作。');
+    if (action === 'home') {
+      this.hibernated.delete(id);
+      const entry = this.ensureView(id);
+      const startUrl = this.startUrlFor(id);
+      this.status(id, { phase: 'loading', url: startUrl, error: '', hibernated: false });
+      entry.view.webContents.loadURL(startUrl).catch(() => {});
+      this.applyBounds();
+      return this.snapshot();
+    }
+    const entry = this.entries.get(id);
+    if (!entry || entry.view.webContents.isDestroyed()) return this.snapshot();
+    const contents = entry.view.webContents;
+    const history = contents.navigationHistory;
+    if (action === 'back') {
+      if (typeof history?.canGoBack === 'function' && history.canGoBack()) history.goBack();
+      else if (typeof contents.canGoBack === 'function' && contents.canGoBack()) contents.goBack();
+    } else if (action === 'forward') {
+      if (typeof history?.canGoForward === 'function' && history.canGoForward()) history.goForward();
+      else if (typeof contents.canGoForward === 'function' && contents.canGoForward()) contents.goForward();
+    }
+    this.status(id, this.navMeta(contents));
+    return this.snapshot();
+  }
+  setAccountZoom(value) {
+    const id = value?.id;
+    this.account(id);
+    this.store.setAccountZoom(id, value?.zoomFactor);
+    const applied = this.store.getAccountSettings(id).zoomFactor;
+    const entry = this.entries.get(id);
+    if (entry && !entry.view.webContents.isDestroyed()) entry.view.webContents.setZoomFactor(applied);
+    this.publish();
+    return this.snapshot();
+  }
+  hibernateAccount(id) {
+    this.account(id);
+    this.hibernated.add(id);
+    if (this.request?.panes) {
+      this.request.panes = this.request.panes.filter(pane => pane.accountId !== id);
+      this.request.accountId = this.request.panes[0]?.accountId ?? null;
+      this.request.bounds = this.request.panes[0]?.bounds ?? null;
+      this.request.visible = this.request.panes.length > 0;
+    }
+    this.closeView(id);
+    this.status(id, { phase: 'idle', hibernated: true, canGoBack: false, canGoForward: false, error: '' });
+    return this.snapshot();
+  }
+  wakeAccount(id) {
+    this.account(id);
+    this.hibernated.delete(id);
+    this.status(id, { hibernated: false });
+    return this.snapshot();
+  }
+  setMaxActiveViews(limit) {
+    this.store.setMaxActiveViews(limit);
+    this.pruneViews();
+    this.publish();
+    return this.snapshot();
+  }
+  cancelDownload(id) {
+    const valid = requireDownloadId(id);
+    const item = this.activeDownloads.get(valid);
+    if (item && typeof item.cancel === 'function') item.cancel();
+    return this.snapshot();
+  }
+  async openDownload(id) {
+    const valid = requireDownloadId(id);
+    const record = this.store.downloads.find(d => d.id === valid);
+    if (!record) throw new Error('下载记录不存在。');
+    if (!fs.existsSync(record.path)) throw new Error('文件已被移动或删除。');
+    const error = await shell.openPath(record.path);
+    if (error) throw new Error(error);
+  }
+  removeDownload(id) {
+    this.store.removeDownload(id);
+    this.publish();
+    return this.snapshot();
+  }
+  clearDownloads(scope = 'finished') {
+    if (!['finished', 'missing'].includes(scope)) throw new Error('清理范围无效。');
+    const removed = this.store.clearDownloads(item => (
+      scope === 'missing' ? !fs.existsSync(item.path) : true
+    ));
+    if (removed > 0) this.publish();
+    return { removed, snapshot: this.snapshot() };
+  }
   async openAccountWindow(id) {
     const account = this.account(id);
     const child = new BrowserWindow({ width: 1200, height: 860, minWidth: 800, minHeight: 600, title: `${account.name} · 豆包`, autoHideMenuBar: true, backgroundColor: '#ffffff', icon: path.join(ROOT, 'build', 'icon.ico'), webPreferences: this.remotePreferences(id) });
     this.trackPopup(child, id);
-    try { await child.loadURL(this.entries.get(id)?.view.webContents.getURL() || this.homeUrl); }
+    child.webContents.setZoomFactor(this.store.getAccountSettings(id).zoomFactor);
+    try { await child.loadURL(this.entries.get(id)?.view.webContents.getURL() || this.startUrlFor(id)); }
     catch (error) { if (!child.isDestroyed()) await dialog.showMessageBox(child, { type: 'error', title: '页面未能打开', message: error.message, buttons: ['确定'] }); }
   }
   closeAccountWindows(id) { this.closeView(id); for (const child of this.popups.get(id) || []) if (!child.isDestroyed()) child.destroy(); this.popups.delete(id); }
@@ -195,6 +396,7 @@ class DeskController {
     const ses = this.getSession(id);
     this.busy.add(id);
     try {
+      this.hibernated.delete(id);
       this.closeAccountWindows(id);
       await ses.clearStorageData();
       await ses.clearCache();
@@ -206,7 +408,7 @@ class DeskController {
   }
   async clearAccountData(id) {
     const account = this.account(id);
-    const previous = this.request ? { ...this.request, bounds: { ...this.request.bounds } } : null;
+    const previous = this.request ? { ...this.request, bounds: this.request.bounds ? { ...this.request.bounds } : null, panes: (this.request.panes || []).map(pane => ({ accountId: pane.accountId, bounds: { ...pane.bounds } })) } : null;
     this.hideWorkspace();
     const result = await dialog.showMessageBox(this.window, { type: 'warning', title: '清除本机登录资料', message: `清除「${account.name}」的本机登录资料？`, detail: '将关闭这个账号的页面，并清除该空间的 Cookie、网站存储与缓存。不会注销远端豆包账号，也不会清理其他账号。', buttons: ['取消', '清除'], defaultId: 0, cancelId: 0, noLink: true });
     if (result.response === 1) await this.clearSession(id);
@@ -218,6 +420,7 @@ class DeskController {
     const id = value?.id;
     this.account(id);
     if (typeof value.clearSession !== 'boolean') throw new Error('请明确是否清理本机登录资料。');
+    this.hibernated.delete(id);
     if (value.clearSession) await this.clearSession(id); else this.closeAccountWindows(id);
     this.store.remove(id);
     delete this.runtime[id];
@@ -239,6 +442,7 @@ class DeskController {
       record = { id: `dl-${crypto.randomUUID()}`, accountId: id, accountName: account.name, filename: path.basename(target), path: target, state: 'progressing', receivedBytes: 0, totalBytes: item.getTotalBytes(), startedAt: new Date().toISOString() };
       this.store.downloads = [record, ...previousDownloads].slice(0, 1000);
       this.store.saveDownloads();
+      this.activeDownloads.set(record.id, item);
     } catch (error) {
       this.store.downloads = previousDownloads;
       if (target) this.reservedDownloads.delete(target.toLocaleLowerCase());
@@ -253,6 +457,7 @@ class DeskController {
       if (!this.downloadTimer) this.downloadTimer = setTimeout(() => { this.downloadTimer = null; this.publish(); }, 250);
     });
     item.once('done', (_event, state) => {
+      this.activeDownloads.delete(record.id);
       record.state = ['completed', 'cancelled', 'interrupted'].includes(state) ? state : 'interrupted';
       record.receivedBytes = item.getReceivedBytes();
       record.totalBytes = item.getTotalBytes();
@@ -298,37 +503,141 @@ else {
     // scoped to index.html; graphite controls use that document's color-scheme.
     nativeTheme.themeSource = 'light';
     Menu.setApplicationMenu(null);
-    const store = new DesktopStore(app.getPath('userData'), path.join(app.getPath('downloads'), 'DoubaoDesk'));
-    mainWindow = new BrowserWindow({ width: 1440, height: 960, minWidth: 1050, minHeight: 720, title: '豆包工作台', backgroundColor: getTheme(store.theme).bg, show: !testMode, autoHideMenuBar: true, icon: path.join(ROOT, 'build', 'icon.ico'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, navigateOnDragDrop: false } });
+    const store = new DesktopStore(app.getPath('userData'), path.join(app.getPath('downloads'), 'DoubaoDesk'), { allowLocal: testMode });
+    const savedWindow = !testMode && store.workspace.windowBounds
+      ? fitWindowBoundsToDisplays(store.workspace.windowBounds, screen.getAllDisplays().map(display => display.workArea))
+      : null;
+    const windowOptions = {
+      width: savedWindow?.width || 1440,
+      height: savedWindow?.height || 960,
+      ...(savedWindow && typeof savedWindow.x === 'number' && typeof savedWindow.y === 'number' ? { x: savedWindow.x, y: savedWindow.y } : {}),
+      minWidth: 1050,
+      minHeight: 720,
+      title: '豆包工作台',
+      backgroundColor: getTheme(store.theme).bg,
+      show: !testMode,
+      autoHideMenuBar: true,
+      icon: path.join(ROOT, 'build', 'icon.ico'),
+      webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, navigateOnDragDrop: false },
+    };
+    mainWindow = new BrowserWindow(windowOptions);
+    if (savedWindow?.maximized) mainWindow.maximize();
+    let boundsSaveTimer = null;
+    const persistWindowBounds = () => {
+      if (testMode || !mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) return;
+      const normal = mainWindow.getNormalBounds();
+      try {
+        store.setWindowBounds({ x: normal.x, y: normal.y, width: normal.width, height: normal.height, maximized: mainWindow.isMaximized() });
+      } catch (error) { console.error('Save window bounds:', error.message); }
+    };
+    const scheduleWindowBoundsSave = () => {
+      if (testMode || exiting) return;
+      clearTimeout(boundsSaveTimer);
+      boundsSaveTimer = setTimeout(persistWindowBounds, 400);
+    };
     controller = new DeskController(mainWindow, store, { allowLocal: testMode, homeUrl: testMode && process.env.DOUBAO_DESK_TEST_URL ? process.env.DOUBAO_DESK_TEST_URL : HOME_URL });
+    controller.bindShortcuts(mainWindow.webContents, false);
     const validSender = event => event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame && event.senderFrame.url.split('#')[0] === SHELL_URL;
     const handle = (name, action) => ipcMain.handle(`desk:${name}`, async (event, value) => { if (!validSender(event)) throw new Error('页面无权调用桌面管理接口。'); return action(value); });
     handle('get-state', () => controller.snapshot());
-    handle('create-account', value => { store.create(value); controller.publish(); return controller.snapshot(); });
-    handle('update-account', value => { store.update(value); controller.publish(); return controller.snapshot(); });
+    handle('create-account', value => {
+      const hasStartUrl = Boolean(value && typeof value === 'object' && Object.hasOwn(value, 'startUrl'));
+      const startUrl = hasStartUrl ? normalizeStartUrl(value.startUrl, controller.allowLocal) : '';
+      const created = store.create(value);
+      if (startUrl) store.setAccountStartUrl(created.id, startUrl, controller.allowLocal);
+      controller.publish();
+      return controller.snapshot();
+    });
+    handle('update-account', value => {
+      const hasStartUrl = Boolean(value && typeof value === 'object' && Object.hasOwn(value, 'startUrl'));
+      const startUrl = hasStartUrl ? normalizeStartUrl(value.startUrl, controller.allowLocal) : undefined;
+      const updated = store.update(value);
+      if (hasStartUrl) store.setAccountStartUrl(updated.id, startUrl, controller.allowLocal);
+      controller.publish();
+      return controller.snapshot();
+    });
     handle('remove-account', value => controller.removeAccount(value));
     handle('select-account', id => { store.select(id); controller.publish(); return controller.snapshot(); });
+    handle('set-secondary-account', id => { store.setSecondaryAccount(id); controller.publish(); return controller.snapshot(); });
+    handle('set-split-config', value => { store.setSplitConfig(value); controller.publish(); return controller.snapshot(); });
+    handle('swap-split-accounts', () => { store.swapSplitAccounts(); controller.publish(); return controller.snapshot(); });
     handle('set-density', value => { store.setDensity(value); controller.publish(); return controller.snapshot(); });
     handle('set-theme', value => { store.setTheme(value); mainWindow.setBackgroundColor(getTheme(store.theme).bg); controller.publish(); return controller.snapshot(); });
     handle('show-workspace', value => controller.showWorkspace(value));
     handle('hide-workspace', () => controller.hideWorkspace());
     handle('reload-account', id => controller.reloadAccount(id));
+    handle('navigate-account', value => controller.navigateAccount(value));
+    handle('set-account-zoom', value => controller.setAccountZoom(value));
+    handle('hibernate-account', id => controller.hibernateAccount(id));
+    handle('wake-account', id => controller.wakeAccount(id));
+    handle('set-max-active-views', value => controller.setMaxActiveViews(value));
+    handle('save-workspace-preset', value => { store.saveWorkspacePreset(value); controller.publish(); return controller.snapshot(); });
+    handle('apply-workspace-preset', value => {
+      controller.hideWorkspace();
+      store.applyWorkspacePreset(value);
+      controller.publish();
+      return controller.snapshot();
+    });
+    handle('remove-workspace-preset', value => { store.removeWorkspacePreset(value); controller.publish(); return controller.snapshot(); });
+    handle('create-backup', async () => {
+      controller.hideWorkspace();
+      const choice = await dialog.showSaveDialog(mainWindow, { title: '备份本机设置', defaultPath: path.join(app.getPath('documents'), `DoubaoDesk-backup-${new Date().toISOString().slice(0, 10)}.json`), buttonLabel: '保存备份', filters: [{ name: 'Doubao Desk 备份', extensions: ['json'] }] });
+      if (choice.canceled || !choice.filePath) return { canceled: true };
+      const result = store.createBackup(choice.filePath);
+      return { ...result, snapshot: controller.snapshot() };
+    });
+    handle('restore-backup', async () => {
+      controller.hideWorkspace();
+      const choice = await dialog.showOpenDialog(mainWindow, { title: '选择 Doubao Desk 备份', properties: ['openFile'], filters: [{ name: 'Doubao Desk 备份', extensions: ['json'] }] });
+      if (choice.canceled || !choice.filePaths[0]) return { canceled: true };
+      const preview = store.previewBackup(choice.filePaths[0]);
+      const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', title: '恢复本机设置', message: `将恢复 ${preview.accounts} 个账号配置与工作台设置。`, detail: `主题：${getTheme(preview.theme).name}\n下载目录：${preview.downloadsPath}\n现有账号、偏好和预设将被备份内容替换。网页登录态、Cookie、下载记录和下载文件不会导入。`, buttons: ['取消', '恢复'], defaultId: 0, cancelId: 0, noLink: true });
+      if (confirmation.response !== 1) return { canceled: true };
+      const restored = store.restoreBackup(choice.filePaths[0], preview.digest);
+      const restoredAccountIds = new Set(store.state.accounts.map(account => account.id));
+      const openAccountIds = new Set([...controller.entries.keys(), ...controller.popups.keys()]);
+      controller.hibernated.clear();
+      for (const id of openAccountIds) {
+        try { controller.closeAccountWindows(id); } catch (error) { console.error(`Close restored account view ${id}:`, error.message); }
+      }
+      for (const id of Object.keys(controller.runtime)) {
+        if (!restoredAccountIds.has(id)) delete controller.runtime[id];
+        else if (controller.runtime[id]) controller.runtime[id] = { ...controller.runtime[id], hibernated: false, phase: 'idle', error: '', canGoBack: false, canGoForward: false };
+      }
+      mainWindow.setBackgroundColor(getTheme(store.theme).bg);
+      controller.publish();
+      return { ...restored, snapshot: controller.snapshot() };
+    });
+    handle('copy-text', value => {
+      const text = typeof value === 'string' ? value : '';
+      if (!text || text.length > 4000) throw new Error('没有可复制的内容。');
+      clipboard.writeText(text);
+    });
     handle('open-account-window', id => controller.openAccountWindow(id));
     handle('clear-account-data', id => controller.clearAccountData(id));
     handle('choose-download-directory', async () => { controller.hideWorkspace(); const choice = await dialog.showOpenDialog(mainWindow, { title: '选择下载根目录', defaultPath: store.downloadsPath, properties: ['openDirectory', 'createDirectory'] }); if (!choice.canceled && choice.filePaths[0]) store.setDownloadDirectory(choice.filePaths[0]); controller.publish(); return controller.snapshot(); });
     handle('open-downloads-directory', async () => { fs.mkdirSync(store.downloadsPath, { recursive: true }); const error = await shell.openPath(store.downloadsPath); if (error) throw new Error(error); });
     handle('open-data-directory', async () => { const error = await shell.openPath(app.getPath('userData')); if (error) throw new Error(error); });
     handle('reveal-download', id => { const record = store.downloads.find(d => d.id === id); if (!record) throw new Error('下载记录不存在。'); if (!fs.existsSync(record.path)) throw new Error('文件已被移动或删除。'); shell.showItemInFolder(record.path); });
+    handle('open-download', id => controller.openDownload(id));
+    handle('cancel-download', id => controller.cancelDownload(id));
+    handle('remove-download', id => controller.removeDownload(id));
+    handle('clear-downloads', scope => controller.clearDownloads(scope));
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     mainWindow.webContents.on('will-navigate', (event, url) => { if ((event.url || url).split('#')[0] !== SHELL_URL) event.preventDefault(); });
     mainWindow.webContents.on('will-attach-webview', event => event.preventDefault());
     mainWindow.webContents.on('preload-error', (_event, _file, error) => console.error('Preload:', error));
-    mainWindow.on('resize', () => controller.applyBounds());
+    mainWindow.on('resize', () => { controller.applyBounds(); scheduleWindowBoundsSave(); });
+    mainWindow.on('move', scheduleWindowBoundsSave);
+    mainWindow.on('maximize', scheduleWindowBoundsSave);
+    mainWindow.on('unmaximize', scheduleWindowBoundsSave);
     mainWindow.on('minimize', () => { for (const entry of controller.entries.values()) entry.view.setVisible(false); });
     mainWindow.on('restore', () => controller.applyBounds());
     mainWindow.on('close', event => {
       if (exiting) return;
       event.preventDefault(); exiting = true;
+      clearTimeout(boundsSaveTimer);
+      persistWindowBounds();
       controller.dispose().catch(error => console.error('Shutdown:', error.message)).finally(() => { mainWindow.destroy(); app.quit(); });
     });
     await mainWindow.loadFile(SHELL_FILE);

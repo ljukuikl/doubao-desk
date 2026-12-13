@@ -9,19 +9,43 @@ contextBridge.exposeInMainWorld('doubaoDesktop', Object.freeze({
   setDensity: value => invoke('set-density', value),
   setTheme: value => invoke('set-theme', value),
   selectAccount: value => invoke('select-account', value),
+  setSecondaryAccount: value => invoke('set-secondary-account', value),
+  setSplitConfig: value => invoke('set-split-config', value),
+  swapSplitAccounts: () => invoke('swap-split-accounts'),
   showWorkspace: value => invoke('show-workspace', value),
   hideWorkspace: () => invoke('hide-workspace'),
   reloadAccount: value => invoke('reload-account', value),
+  navigateAccount: value => invoke('navigate-account', value),
+  setAccountZoom: value => invoke('set-account-zoom', value),
+  hibernateAccount: value => invoke('hibernate-account', value),
+  wakeAccount: value => invoke('wake-account', value),
+  setMaxActiveViews: value => invoke('set-max-active-views', value),
+  saveWorkspacePreset: value => invoke('save-workspace-preset', value),
+  applyWorkspacePreset: value => invoke('apply-workspace-preset', value),
+  removeWorkspacePreset: value => invoke('remove-workspace-preset', value),
+  createBackup: () => invoke('create-backup'),
+  restoreBackup: () => invoke('restore-backup'),
+  copyText: value => invoke('copy-text', value),
   openAccountWindow: value => invoke('open-account-window', value),
   clearAccountData: value => invoke('clear-account-data', value),
   chooseDownloadDirectory: () => invoke('choose-download-directory'),
   openDownloadsDirectory: () => invoke('open-downloads-directory'),
   openDataDirectory: () => invoke('open-data-directory'),
   revealDownload: value => invoke('reveal-download', value),
+  openDownload: value => invoke('open-download', value),
+  cancelDownload: value => invoke('cancel-download', value),
+  removeDownload: value => invoke('remove-download', value),
+  clearDownloads: value => invoke('clear-downloads', value),
   subscribe: callback => {
     if (typeof callback !== 'function') throw new TypeError('Expected a callback');
     const listener = (_event, value) => callback(value);
     ipcRenderer.on('desk:changed', listener);
     return () => ipcRenderer.removeListener('desk:changed', listener);
+  },
+  onShortcut: callback => {
+    if (typeof callback !== 'function') throw new TypeError('Expected a callback');
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('desk:shortcut', listener);
+    return () => ipcRenderer.removeListener('desk:shortcut', listener);
   }
 }));

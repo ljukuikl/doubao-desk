@@ -450,3 +450,44 @@ test('disposing cancels animations, drops listeners and clears theme timers', ()
   f.controller.openDialog(dialog);
   assert.equal(dialog.animations.length, 1);
 });
+
+test('workspace account rail animates width/padding/opacity and respects reduced motion', async () => {
+  const f = fixture({ desktop: true });
+  const rail = f.element('workspace-account-rail');
+  let opened = false;
+  const originalStyle = f.win.getComputedStyle;
+  f.win.getComputedStyle = node => node === rail
+    ? { width: opened ? '168px' : '0px', paddingLeft: opened ? '7px' : '0px', paddingRight: opened ? '7px' : '0px', opacity: opened ? '1' : '0' }
+    : originalStyle(node);
+
+  const opening = f.controller.rail(rail, true, () => { opened = true; });
+  assert.equal(f.doc.body.classList.contains('workspace-rail-transitioning'), true);
+  assert.equal(rail.animations.length, 1);
+  assert.equal(rail.animations[0].options.duration, DURATIONS.rail);
+  assert.deepEqual(rail.animations[0].frames, [
+    { width: '0px', paddingLeft: '0px', paddingRight: '0px', opacity: 0 },
+    { width: '168px', paddingLeft: '7px', paddingRight: '7px', opacity: 1 },
+  ]);
+  rail.animations[0].finish();
+  await opening;
+  assert.equal(f.doc.body.classList.contains('workspace-rail-transitioning'), false);
+  assert.equal(rail.animations[0].cancelled, true);
+
+  const closing = f.controller.rail(rail, false, () => { opened = false; });
+  assert.equal(f.doc.body.classList.contains('workspace-rail-transitioning'), true);
+  assert.deepEqual(rail.animations[1].frames, [
+    { width: '168px', paddingLeft: '7px', paddingRight: '7px', opacity: 1 },
+    { width: '0px', paddingLeft: '0px', paddingRight: '0px', opacity: 0 },
+  ]);
+  rail.animations[1].finish();
+  await closing;
+  assert.equal(f.doc.body.classList.contains('workspace-rail-transitioning'), false);
+  assert.equal(rail.animations[1].cancelled, true);
+
+  f.setReduced(true);
+  await f.controller.rail(rail, true, () => { opened = true; });
+  assert.equal(opened, true);
+  assert.equal(rail.animations.length, 2);
+  assert.equal(f.doc.body.classList.contains('workspace-rail-transitioning'), false);
+  f.controller.dispose();
+});

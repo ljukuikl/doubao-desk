@@ -52,6 +52,111 @@
     });
   }
   renderTheme(currentTheme);
+  function createQuickSwitcher({ getAccounts, getSelectedId, getPhaseLabel, openDialog, closeDialog, onSelectAccount, onNavigate, onAddAccount }) {
+    const dialog = $('quick-switcher');
+    const input = $('quick-switch-input');
+    const list = $('quick-switch-list');
+    let activeIndex = 0;
+    let items = [];
+    const navEntries = [
+      { id: 'overview', label: '账号总览', hint: '管理全部账号空间', icon: 'grid' },
+      { id: 'workspace', label: '网页工作台', hint: '进入当前账号网页', icon: 'chat' },
+      { id: 'downloads', label: '下载中心', hint: '查看按账号归档的文件', icon: 'download' },
+      { id: 'settings', label: '偏好设置', hint: '主题外观与本机目录', icon: 'settings' },
+    ];
+    function buildItems(rawQuery) {
+      const q = String(rawQuery || '').trim().toLocaleLowerCase();
+      const sortedAccounts = M.filterAccounts(getAccounts());
+      const accountItems = [];
+      sortedAccounts.forEach((account, index) => {
+        const hay = `${account.name} ${account.group} ${account.note || ''}`.toLocaleLowerCase();
+        if (q && !hay.includes(q)) return;
+        accountItems.push({
+          kind: 'account',
+          account,
+          shortcut: index < 9 ? `Ctrl+${index + 1}` : '',
+          selected: account.id === getSelectedId(),
+          subtitle: `${account.group}${getPhaseLabel ? ` · ${getPhaseLabel(account.id)}` : ''}${account.note ? ` · ${account.note}` : ''}`,
+        });
+      });
+      const actionItems = navEntries
+        .filter(entry => !q || `${entry.label} ${entry.hint} ${entry.id}`.toLocaleLowerCase().includes(q))
+        .map(entry => ({ kind: 'page', ...entry }));
+      if (!q || '新建账号 添加账号 创建空间 add new'.includes(q)) {
+        actionItems.push({ kind: 'add', id: 'add', label: '新建账号', hint: '创建新的独立本机空间', icon: 'plus' });
+      }
+      return { accountItems, actionItems };
+    }
+    function renderList() {
+      const { accountItems, actionItems } = buildItems(input.value);
+      items = [...accountItems, ...actionItems];
+      if (!items.length) {
+        activeIndex = -1;
+        list.innerHTML = '<div class="quick-switch-empty">没有匹配的账号或页面，换个关键词试试。</div>';
+        return;
+      }
+      if (activeIndex < 0 || activeIndex >= items.length) activeIndex = 0;
+      const chunks = [];
+      let index = 0;
+      if (accountItems.length) {
+        chunks.push('<div class="quick-switch-section">账号空间</div>');
+        for (const item of accountItems) {
+          const i = index++;
+          const acc = item.account;
+          const badge = item.selected ? '当前' : '';
+          chunks.push(`<button type="button" class="quick-switch-item ${i === activeIndex ? 'active' : ''}" role="option" aria-selected="${i === activeIndex}" data-quick-index="${i}"><span class="avatar avatar-${esc(acc.color)}" aria-hidden="true">${esc(Array.from(acc.name)[0])}</span><span class="quick-switch-copy"><strong>${esc(acc.name)}</strong><small>${esc(item.subtitle)}</small></span><span class="quick-switch-meta">${badge ? `<span>${badge}</span>` : ''}${item.shortcut ? `<kbd>${item.shortcut}</kbd>` : ''}</span></button>`);
+        }
+      }
+      if (actionItems.length) {
+        chunks.push('<div class="quick-switch-section">页面与操作</div>');
+        for (const item of actionItems) {
+          const i = index++;
+          chunks.push(`<button type="button" class="quick-switch-item ${i === activeIndex ? 'active' : ''}" role="option" aria-selected="${i === activeIndex}" data-quick-index="${i}">${icon(item.icon)}<span class="quick-switch-copy"><strong>${esc(item.label)}</strong><small>${esc(item.hint)}</small></span></button>`);
+        }
+      }
+      list.innerHTML = chunks.join('');
+    }
+    function move(delta) {
+      if (!items.length) return;
+      activeIndex = (activeIndex + delta + items.length) % items.length;
+      list.querySelectorAll('.quick-switch-item').forEach((node, idx) => {
+        const active = idx === activeIndex;
+        node.classList.toggle('active', active);
+        node.setAttribute('aria-selected', String(active));
+        if (active) node.scrollIntoView({ block: 'nearest' });
+      });
+    }
+    async function activate(index) {
+      const item = items[index];
+      if (!item || dialog.classList.contains('is-closing')) return;
+      await closeDialog(dialog);
+      if (item.kind === 'account') await onSelectAccount(item.account.id);
+      else if (item.kind === 'page') onNavigate(item.id);
+      else if (item.kind === 'add') await onAddAccount();
+    }
+    input.addEventListener('input', () => { activeIndex = 0; renderList(); });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'ArrowDown') { event.preventDefault(); move(1); }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); move(-1); }
+      else if (event.key === 'Enter') { event.preventDefault(); activate(activeIndex); }
+    });
+    list.addEventListener('click', event => {
+      const button = event.target.closest('[data-quick-index]');
+      if (!button) return;
+      activate(Number(button.dataset.quickIndex));
+    });
+    return {
+      async open() {
+        if (dialog.open) { await closeDialog(dialog); return; }
+        if (document.querySelector('dialog[open]')) return;
+        input.value = '';
+        activeIndex = 0;
+        renderList();
+        const opened = await openDialog(dialog);
+        if (opened !== false) input.focus();
+      },
+    };
+  }
   // Desktop data belongs to the main process. Never read or migrate demo storage here.
   if (window.doubaoDesktop) { startDesktop(window.doubaoDesktop); return; }
   bindThemePicker(id => { localStorage.setItem(T.STORAGE_KEY, id); });
@@ -155,6 +260,19 @@
   function showAbout() {
     showInfo('把界面先做好，再连接真实能力', '<p><strong>五种主题 · 可随时切换。</strong>这是本地交互原型，非豆包官方产品。</p><h3>现在可以体验</h3><ul><li>账号卡片 / 列表、搜索、分组筛选与置顶。</li><li>添加、编辑、移除演示账号，以及工作台账号切换。</li><li>浏览器本地保存、主题和卡片密度切换。</li></ul><h3>尚未实现</h3><p>真实账号登录、独立浏览器会话、豆包网页加载、上传下载、EXE 打包。界面中的状态均为演示，不代表已登录。</p><p>所有资源随页面提供，不需要外部字体或 CDN。</p>');
   }
+  const browserQuickSwitcher = createQuickSwitcher({
+    getAccounts: () => state.accounts,
+    getSelectedId: () => state.selectedAccountId,
+    getPhaseLabel: id => {
+      const acc = state.accounts.find(item => item.id === id);
+      return acc?.status === 'signin' ? '待登录' : '可用';
+    },
+    openDialog: dialog => { motion.openDialog(dialog); return true; },
+    closeDialog: dialog => motion.closeDialog(dialog),
+    onSelectAccount: id => { state = { ...state, selectedAccountId: id }; save(); renderWorkspace(); location.hash = 'workspace'; },
+    onNavigate: page => { location.hash = page; },
+    onAddAccount: () => openAccountDialog(),
+  });
 
   document.addEventListener('click', event => {
     const target = event.target.closest('[data-action]');
@@ -176,6 +294,7 @@
       case 'density-comfortable':
       case 'density-compact': state = { ...state, density: action.replace('density-', '') }; save(); render(); toast('卡片密度已更新，可回账号总览查看。'); break;
       case 'about': showAbout(); break;
+      case 'open-quick-switch': browserQuickSwitcher.open(); break;
       case 'delete':
         if (account) showInfo('移除这个演示账号？', `<p>将移除「${esc(account.name)}」的原型资料。</p><p>这里只操作演示数据，不会退出、注销或删除任何真实豆包账号。</p>`, () => { state = M.removeAccount(state, id); save(); render(); toast('演示账号已移除。'); });
         break;
@@ -199,6 +318,7 @@
     } catch (error) { $('form-error').textContent = error.message; }
   });
   document.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') { event.preventDefault(); browserQuickSwitcher.open(); return; }
     if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !document.querySelector('dialog[open]') && !/INPUT|TEXTAREA|SELECT/.test(event.target.tagName) && !$('page-overview').hidden) { event.preventDefault(); $('account-search').focus(); }
     if (event.key === 'Escape') document.querySelectorAll('.card-menu[open]').forEach(menu => menu.removeAttribute('open'));
   });
@@ -213,7 +333,8 @@
   function startDesktop(bridge) {
     const pages = { overview: '账号总览', workspace: '网页工作台', downloads: '下载中心', settings: '偏好设置' };
     const phaseLabels = { idle: '尚未打开', loading: '页面加载中', loaded: '页面已加载', error: '加载失败' };
-    let snapshot = { state: { version: 2, accounts: [], selectedAccountId: null, density: 'comfortable' }, runtime: {}, downloads: [], app: {} };
+    const emptyWorkspace = () => ({ version: 1, splitEnabled: false, secondaryAccountId: null, splitRatio: 0.5, maxActiveViews: 3, windowBounds: null, accountSettings: {}, presets: [], activeViewIds: [] });
+    let snapshot = { state: { version: 2, accounts: [], selectedAccountId: null, density: 'comfortable' }, runtime: {}, downloads: [], workspace: emptyWorkspace(), app: {} };
     let ready = false;
     let readError = '';
     let fetching = false;
@@ -234,6 +355,7 @@
     let disposed = false;
     let unsubscribe = null;
     let accountSignature = '';
+    let railSignature = '';
     let workspaceSignature = '';
     let accountSelectorSignature = '';
     let downloadSignature = '';
@@ -241,13 +363,26 @@
     let accountRailVisible = false;
     let workspaceTransitioning = false;
     let navigationGeneration = 0;
+    let draggingSplit = false;
+    let draftSplitRatio = null;
+    let downloadAccountFilter = 'all';
+    let downloadSearch = '';
+    let unsubscribeShortcut = null;
     const pending = new Set();
-    const canvas = document.querySelector('.web-canvas');
+    const canvas = $('primary-web-canvas') || document.querySelector('.web-canvas');
+    const secondaryCanvas = $('secondary-web-canvas');
 
     const accounts = () => snapshot.state.accounts;
+    const workspace = () => snapshot.workspace || emptyWorkspace();
     const selected = () => accounts().find(account => account.id === snapshot.state.selectedAccountId);
+    const secondary = () => accounts().find(account => account.id === workspace().secondaryAccountId);
+    const isSplitActive = () => Boolean(workspace().splitEnabled && accounts().length >= 2 && selected() && secondary() && selected().id !== secondary().id);
     const runtime = id => snapshot.runtime?.[id] || {};
     const phase = id => Object.hasOwn(phaseLabels, runtime(id).phase) ? runtime(id).phase : 'idle';
+    const isHibernated = id => Boolean(runtime(id).hibernated);
+    const activeViews = () => new Set(workspace().activeViewIds || []);
+    const accountSettings = id => workspace().accountSettings?.[id] || { startUrl: '', zoomFactor: 1 };
+    const paneAccount = pane => pane === 'secondary' ? secondary() : selected();
     const groups = () => [...new Set([...M.GROUPS, ...accounts().map(account => account.group)])];
 
     function notify(message) {
@@ -262,13 +397,27 @@
       return bridge[method](...args);
     }
     async function persist(method, ...args) { acceptSnapshot(await call(method, ...args)); }
+    function layoutSyncKey() {
+      const ws = workspace();
+      const primaryId = snapshot.state.selectedAccountId;
+      const secondaryId = ws.secondaryAccountId;
+      return JSON.stringify([
+        primaryId,
+        phase(primaryId) === 'error',
+        isHibernated(primaryId),
+        ws.splitEnabled,
+        secondaryId,
+        phase(secondaryId) === 'error',
+        isHibernated(secondaryId),
+        ws.splitRatio,
+      ]);
+    }
     function acceptSnapshot(next) {
       if (!next || next.state?.version !== 2 || !Array.isArray(next.state.accounts)) throw new Error('无法读取桌面账号数据，请重试。');
       if (disposed) return;
       const resumeWorkspace = !ready && !location.hash && next.state.accounts.some(account => account.id === next.state.selectedAccountId);
-      const previousId = snapshot.state.selectedAccountId;
-      const wasError = phase(previousId) === 'error';
-      snapshot = next;
+      const previousSyncKey = layoutSyncKey();
+      snapshot = { ...next, workspace: next.workspace || emptyWorkspace() };
       ready = true;
       readError = '';
       revision += 1;
@@ -277,7 +426,7 @@
       // empty management screen. Explicit navigation and first-run stay intact.
       if (resumeWorkspace) location.replace('#workspace');
       // Runtime/download events need not resend identical native bounds.
-      if (previousId !== snapshot.state.selectedAccountId || wasError !== (phase(snapshot.state.selectedAccountId) === 'error')) scheduleWorkspace();
+      if (previousSyncKey !== layoutSyncKey()) scheduleWorkspace();
     }
 
     // Coalesce layout events and serialize native operations. A stale queued show
@@ -286,12 +435,29 @@
     let workspaceRequest = workspaceQueue;
     let workspaceKey = null;
     let workspaceGeneration = 0;
-    function workspacePayload() {
-      const account = selected();
-      if (!ready || disposed || modalPending || switching || suspended || workspaceTransitioning || document.hidden || $('page-workspace').hidden || document.querySelector('dialog[open]') || !account || phase(account.id) === 'error') return null;
-      const rect = canvas.getBoundingClientRect();
+    function measureCanvas(element) {
+      if (!element) return null;
+      const rect = element.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 || rect.top >= innerHeight || rect.left >= innerWidth) return null;
-      return { accountId: account.id, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, visible: true };
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    }
+    function workspacePayload() {
+      if (!ready || disposed || modalPending || switching || suspended || workspaceTransitioning || draggingSplit || document.hidden || $('page-workspace').hidden || document.querySelector('dialog[open]')) return null;
+      const panes = [];
+      const primary = selected();
+      if (primary && phase(primary.id) !== 'error' && !isHibernated(primary.id)) {
+        const bounds = measureCanvas(canvas);
+        if (bounds) panes.push({ accountId: primary.id, bounds });
+      }
+      if (isSplitActive()) {
+        const second = secondary();
+        if (second && second.id !== primary?.id && phase(second.id) !== 'error' && !isHibernated(second.id)) {
+          const bounds = measureCanvas(secondaryCanvas);
+          if (bounds) panes.push({ accountId: second.id, bounds });
+        }
+      }
+      if (!panes.length) return null;
+      return { accountId: panes[0].accountId, bounds: panes[0].bounds, panes, visible: true };
     }
     function requestWorkspace(payload, force = false) {
       const key = payload ? JSON.stringify(payload) : 'hidden';
@@ -302,9 +468,14 @@
         // Hides are queue entries too: an obsolete hide must not run after a
         // newer show, especially when a modal closes during a navigation.
         if (disposed || generation !== workspaceGeneration) return;
-        if (payload && workspacePayload()?.accountId !== payload.accountId) {
-          if (generation === workspaceGeneration) workspaceKey = null;
-          return;
+        if (payload) {
+          const live = workspacePayload();
+          const samePanes = live && live.panes?.length === payload.panes?.length
+            && live.panes.every((pane, index) => pane.accountId === payload.panes[index].accountId);
+          if (!samePanes) {
+            if (generation === workspaceGeneration) workspaceKey = null;
+            return;
+          }
         }
         if (payload) await call('showWorkspace', payload); else await call('hideWorkspace');
       });
@@ -340,10 +511,16 @@
       } finally { modalPending = false; scheduleWorkspace(); }
     }
 
+    function statusText(id) {
+      return isHibernated(id) ? '已休眠' : phaseLabels[phase(id)];
+    }
+    function statusClass(id) {
+      return isHibernated(id) ? 'phase-hibernated' : `phase-${phase(id)}`;
+    }
     function desktopCard(account) {
       const id = esc(account.id);
-      const accountPhase = phase(account.id);
-      return `<article class="account-card" data-account-id="${id}"><div class="card-top">${avatar(account)}<div class="account-name-wrap"><h3 class="account-name" title="${esc(account.name)}">${esc(account.name)}</h3><div class="account-status phase-${accountPhase}"><span class="status-dot"></span>${phaseLabels[accountPhase]}</div></div><div class="account-actions"><button class="icon-button pin-button ${account.pinned ? 'pinned' : ''}" data-action="pin" data-id="${id}" aria-label="${account.pinned ? '取消置顶' : '置顶'}：${esc(account.name)}" aria-pressed="${!!account.pinned}" title="${account.pinned ? '取消置顶' : '置顶'}">${icon('star')}</button><details class="card-menu"><summary class="icon-button" aria-label="${esc(account.name)}的更多操作">${icon('more')}</summary><div class="menu-content"><button data-action="edit" data-id="${id}">${icon('edit')}编辑账号</button><button data-action="clear-account-data" data-id="${id}">${icon('lock')}清除本机登录资料</button><button data-action="delete" data-id="${id}" class="danger-text">${icon('trash')}移除账号</button></div></details></div></div><p class="card-note" ${account.note ? '' : 'hidden'}>${esc(account.note || '')}</p><div class="card-bottom"><span class="group-tag">${icon('folder')}${esc(account.group)}</span><button class="open-account" data-action="open" data-id="${id}" aria-label="打开账号：${esc(account.name)}">打开账号${icon('arrow')}</button></div></article>`;
+      const live = activeViews().has(account.id);
+      return `<article class="account-card" data-account-id="${id}"><div class="card-top">${avatar(account)}<div class="account-name-wrap"><h3 class="account-name" title="${esc(account.name)}">${esc(account.name)}</h3><div class="account-status ${statusClass(account.id)}"><span class="status-dot"></span>${statusText(account.id)}</div></div><div class="account-actions"><button class="icon-button pin-button ${account.pinned ? 'pinned' : ''}" data-action="pin" data-id="${id}" aria-label="${account.pinned ? '取消置顶' : '置顶'}：${esc(account.name)}" aria-pressed="${!!account.pinned}" title="${account.pinned ? '取消置顶' : '置顶'}">${icon('star')}</button><details class="card-menu"><summary class="icon-button" aria-label="${esc(account.name)}的更多操作">${icon('more')}</summary><div class="menu-content"><button data-action="edit" data-id="${id}">${icon('edit')}编辑账号</button><button data-action="hibernate-account" data-id="${id}" ${live ? '' : 'disabled'}>${icon('sleep')}休眠释放内存</button><button data-action="clear-account-data" data-id="${id}">${icon('lock')}清除本机登录资料</button><button data-action="delete" data-id="${id}" class="danger-text">${icon('trash')}移除账号</button></div></details></div></div><p class="card-note" ${account.note ? '' : 'hidden'}>${esc(account.note || '')}</p><div class="card-bottom"><span class="group-tag">${icon('folder')}${esc(account.group)}</span><button class="open-account" data-action="open" data-id="${id}" aria-label="打开账号：${esc(account.name)}">打开账号${icon('arrow')}</button></div></article>`;
     }
     function renderDesktopFilters() {
       $('group-filters').innerHTML = ['全部', ...groups()].map(name => {
@@ -368,26 +545,97 @@
         button.setAttribute('aria-pressed', String(active));
       });
     }
+    function renderPaneControls(paneName, account) {
+      const isPrimary = paneName === 'primary';
+      const meta = account ? runtime(account.id) : {};
+      const settings = account ? accountSettings(account.id) : { startUrl: '', zoomFactor: 1 };
+      const zoom = Number(settings.zoomFactor) || 1;
+      const live = Boolean(account && activeViews().has(account.id));
+      const hibernated = Boolean(account && isHibernated(account.id));
+      const accountPhase = account ? phase(account.id) : 'idle';
+      const root = isPrimary ? document.querySelector('.primary-pane') : $('secondary-pane');
+      if (!root) return;
+      const setDisabled = (action, disabled) => {
+        root.querySelectorAll(`[data-action="${action}"][data-pane="${paneName}"]`).forEach(button => { button.disabled = disabled; });
+      };
+      setDisabled('nav-back', !ready || !account || !meta.canGoBack);
+      setDisabled('nav-forward', !ready || !account || !meta.canGoForward);
+      setDisabled('nav-home', !ready || !account);
+      setDisabled('zoom-out', !ready || !account || zoom <= 0.751);
+      setDisabled('zoom-in', !ready || !account || zoom >= 1.499);
+      setDisabled('zoom-reset', !ready || !account);
+      setDisabled('copy-url', !ready || !account || !(meta.url || settings.startUrl));
+      setDisabled('hibernate-pane', !ready || !account || !live);
+      setDisabled('reload-account', !ready || !account);
+      setDisabled('open-account-window', !ready || !account);
+      const zoomLabel = $(isPrimary ? 'primary-zoom-label' : 'secondary-zoom-label');
+      if (zoomLabel) zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+      const statusEl = $(isPrimary ? 'workspace-status' : 'secondary-status');
+      if (statusEl) statusEl.textContent = account ? statusText(account.id) : '尚未打开';
+      const titleEl = $(isPrimary ? 'workspace-fallback-title' : 'secondary-fallback-title');
+      const descEl = $(isPrimary ? 'workspace-fallback-description' : 'secondary-fallback-description');
+      const retryEl = $(isPrimary ? 'workspace-retry' : 'secondary-retry');
+      const wakeEl = $(isPrimary ? 'workspace-wake' : 'secondary-wake');
+      if (!account) {
+        if (titleEl) titleEl.textContent = isPrimary ? '选择账号，打开独立空间' : '选择副屏账号';
+        if (descEl) descEl.textContent = isPrimary ? '新建账号后即可在这里登录豆包。' : '在上方选择一个账号，即可与左侧并排使用。';
+      } else if (hibernated) {
+        if (titleEl) titleEl.textContent = `「${account.name}」已休眠`;
+        if (descEl) descEl.textContent = '已关闭页面以释放内存，本机登录态仍保留。点击下方按钮随时唤醒。';
+      } else if (accountPhase === 'error') {
+        if (titleEl) titleEl.textContent = '页面加载失败，请重试';
+        if (descEl) descEl.textContent = `${meta.error || '网页暂时无法打开。'} 请重试，或使用独立窗口。`;
+      } else {
+        if (titleEl) titleEl.textContent = phaseLabels[accountPhase];
+        if (descEl) descEl.textContent = '正在打开豆包网页，登录状态以网页为准。';
+      }
+      if (retryEl) retryEl.hidden = !account || hibernated || accountPhase !== 'error';
+      if (wakeEl) wakeEl.hidden = !account || !hibernated;
+    }
+    function renderDesktopRail() {
+      const split = isSplitActive();
+      const secondaryId = split ? secondary()?.id : null;
+      $('workspace-accounts').innerHTML = accounts().length ? M.filterAccounts(accounts()).map(item => {
+        const isPrimary = item.id === snapshot.state.selectedAccountId;
+        const isSecond = item.id === secondaryId;
+        const tag = isPrimary && split ? ' · 左屏' : isSecond ? ' · 右屏' : '';
+        return `<button class="rail-account ${isPrimary ? 'selected' : ''}" data-action="select-account" data-id="${esc(item.id)}" aria-pressed="${isPrimary}">${avatar(item)}<span><strong>${esc(item.name)}</strong><small>${esc(item.group)} · ${statusText(item.id)}${tag}</small></span></button>`;
+      }).join('') : '<p class="rail-empty">还没有账号，点击上方加号新建独立空间。</p>';
+    }
     function renderDesktopWorkspace() {
       const account = selected();
-      $('workspace-accounts').innerHTML = accounts().length ? M.filterAccounts(accounts()).map(item => `<button class="rail-account ${item.id === snapshot.state.selectedAccountId ? 'selected' : ''}" data-action="select-account" data-id="${esc(item.id)}" aria-pressed="${item.id === snapshot.state.selectedAccountId}">${avatar(item)}<span><strong>${esc(item.name)}</strong><small>${esc(item.group)} · ${phaseLabels[phase(item.id)]}</small></span></button>`).join('') : '<p class="rail-empty">还没有账号，点击上方加号新建独立空间。</p>';
+      const secondAccount = secondary();
+      const split = isSplitActive();
+      const ratio = draftSplitRatio ?? workspace().splitRatio ?? 0.5;
+      document.body.classList.toggle('workspace-split-open', split);
+      $('workspace-panes').style.setProperty('--split-ratio', String(ratio));
+      $('workspace-splitter').hidden = !split;
+      $('secondary-pane').hidden = !split;
+      $('workspace-splitter').setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+      $('split-swap-button').hidden = !split;
+      $('split-toggle-button').setAttribute('aria-pressed', String(split));
+      $('split-toggle-button').disabled = !ready || accounts().length < 2;
+      $('split-toggle-button').title = accounts().length < 2 ? '至少需要 2 个账号才能开启分屏双开' : (split ? '关闭分屏双开' : '开启左右分屏双开');
       const selectorKey = JSON.stringify(accounts().map(item => [item.id, item.name, item.group]));
       const selector = $('workspace-account-select');
+      const secondarySelector = $('secondary-account-select');
       if (selectorKey !== accountSelectorSignature) {
         accountSelectorSignature = selectorKey;
-        selector.innerHTML = accounts().length ? M.filterAccounts(accounts()).map(item => `<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.group)}</option>`).join('') : '<option value="">尚未创建账号</option>';
+        const options = accounts().length ? M.filterAccounts(accounts()).map(item => `<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.group)}</option>`).join('') : '<option value="">尚未创建账号</option>';
+        selector.innerHTML = options;
+        secondarySelector.innerHTML = options;
       }
       if (selector.value !== (account?.id || '')) selector.value = account?.id || '';
       selector.disabled = !ready || !account;
       selector.title = account ? `切换账号：${account.name}` : '请先新建账号';
       $('workspace-selected-avatar').innerHTML = account ? avatar(account) : icon('layers');
       $('workspace-create-account').hidden = !!account;
-      $('workspace-status').textContent = account ? phaseLabels[phase(account.id)] : '尚未打开';
-      document.querySelectorAll('[data-action="reload-account"], [data-action="open-account-window"]').forEach(button => { button.disabled = !ready || !account; });
-      const accountPhase = account ? phase(account.id) : 'idle';
-      $('workspace-fallback-title').textContent = !account ? '选择账号，打开独立空间' : accountPhase === 'error' ? '页面加载失败，请重试' : phaseLabels[accountPhase];
-      $('workspace-fallback-description').textContent = !account ? '新建账号后即可在这里登录豆包。' : accountPhase === 'error' ? `${runtime(account.id).error || '网页暂时无法打开。'} 请重试，或使用独立窗口。` : '正在打开豆包网页，登录状态以网页为准。';
-      $('workspace-retry').hidden = !account || accountPhase !== 'error';
+      if (secondarySelector.value !== (secondAccount?.id || '')) secondarySelector.value = secondAccount?.id || '';
+      secondarySelector.disabled = !ready || !split || !secondAccount;
+      secondarySelector.title = secondAccount ? `切换副屏账号：${secondAccount.name}` : '请先新建账号';
+      $('secondary-selected-avatar').innerHTML = secondAccount ? avatar(secondAccount) : icon('layers');
+      renderPaneControls('primary', account);
+      renderPaneControls('secondary', secondAccount);
     }
     function formatBytes(value) {
       let bytes = Math.max(0, Number(value) || 0);
@@ -399,8 +647,41 @@
     function renderDownloads() {
       const downloads = snapshot.downloads || [];
       const labels = { progressing: '下载中', completed: '已完成', cancelled: '已取消', interrupted: '已中断' };
+      const container = $('desktop-downloads');
       $('downloads-count').textContent = `${downloads.length} 个真实下载`;
-      $('desktop-downloads').innerHTML = downloads.length ? `<div class="download-list">${downloads.map(item => {
+      if (!downloads.length) {
+        downloadAccountFilter = 'all';
+        downloadSearch = '';
+        container.innerHTML = `<div class="empty-panel"><span class="empty-illustration">${icon('download')}</span><div class="empty-copy"><h2>${ready ? '还没有下载记录' : readError ? '暂时无法读取下载记录' : '正在读取下载记录'}</h2><p>${ready ? '从豆包网页下载的文件会自动按账号归档。' : esc(readError || '正在读取本机记录。')}</p></div><button class="button button-secondary" data-action="${readError && !ready ? 'retry-state' : 'go-workspace'}">${readError && !ready ? '重试读取' : '打开网页工作台'}${icon('arrow')}</button></div>`;
+        return;
+      }
+      if (!$('download-list-body')) {
+        container.innerHTML = `<div class="download-toolbar"><div id="download-filters" class="filter-tabs" role="group" aria-label="按账号筛选下载"></div><div class="download-toolbar-right"><label class="search-field">${icon('search')}<input id="download-search" type="search" autocomplete="off" maxlength="100" placeholder="搜索文件名或账号" aria-label="搜索文件名或账号"></label><div id="download-clear-actions" class="download-item-actions"></div></div></div><div id="download-list-body"></div>`;
+        $('download-search').addEventListener('input', event => { downloadSearch = event.target.value; renderDownloads(); });
+      }
+      const searchInput = $('download-search');
+      if (searchInput && searchInput.value !== downloadSearch) searchInput.value = downloadSearch;
+      const accountBuckets = new Map();
+      for (const item of downloads) {
+        const current = accountBuckets.get(item.accountId);
+        if (current) current.count += 1;
+        else accountBuckets.set(item.accountId, { id: item.accountId, name: item.accountName || '已移除的账号', count: 1 });
+      }
+      if (downloadAccountFilter !== 'all' && !accountBuckets.has(downloadAccountFilter)) downloadAccountFilter = 'all';
+      $('download-filters').innerHTML = [
+        `<button class="filter-tab ${downloadAccountFilter === 'all' ? 'active' : ''}" data-action="download-filter" data-account="all" aria-pressed="${downloadAccountFilter === 'all'}">全部<span>${downloads.length}</span></button>`,
+        ...[...accountBuckets.values()].map(bucket => `<button class="filter-tab ${downloadAccountFilter === bucket.id ? 'active' : ''}" data-action="download-filter" data-account="${esc(bucket.id)}" aria-pressed="${downloadAccountFilter === bucket.id}">${esc(bucket.name)}<span>${bucket.count}</span></button>`),
+      ].join('');
+      const hasFinished = downloads.some(item => item.state !== 'progressing');
+      const hasMissing = downloads.some(item => item.state !== 'progressing' && item.fileExists === false);
+      $('download-clear-actions').innerHTML = `${hasMissing ? '<button class="button button-secondary button-small" data-action="clear-downloads" data-scope="missing">清理失效</button>' : ''}${hasFinished ? '<button class="button button-secondary button-small" data-action="clear-downloads" data-scope="finished">清理已完成</button>' : ''}`;
+      const q = downloadSearch.trim().toLocaleLowerCase();
+      const filtered = downloads.filter(item => {
+        if (downloadAccountFilter !== 'all' && item.accountId !== downloadAccountFilter) return false;
+        if (!q) return true;
+        return `${item.filename} ${item.accountName || ''}`.toLocaleLowerCase().includes(q);
+      });
+      $('download-list-body').innerHTML = filtered.length ? `<div class="download-list">${filtered.map(item => {
         const total = Math.max(0, Number(item.totalBytes) || 0);
         const received = Math.max(0, Number(item.receivedBytes) || 0);
         const percent = total ? Math.min(100, Math.round(received / total * 100)) : null;
@@ -408,25 +689,56 @@
         const progress = item.state === 'progressing' ? `<progress ${total ? `value="${Math.min(received, total)}" max="${total}"` : ''} aria-label="${esc(item.filename)}下载进度"></progress>` : '';
         const date = new Date(item.startedAt);
         const started = Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN');
-        return `<article class="download-item"><span class="stat-icon blue">${icon('download')}</span><div class="download-details"><h2 title="${esc(item.filename)}">${esc(item.filename)}</h2><p>${esc(item.accountName || '已移除的账号')}<span> · ${esc(labels[item.state] || '状态未知')}${item.state === 'progressing' && percent !== null ? ` ${percent}%` : ''}</span></p>${progress}<small>${esc(size)}${started ? ` · ${esc(started)}` : ''}</small></div><button class="button button-secondary button-small" data-action="reveal-download" data-id="${esc(item.id)}" ${item.path ? '' : 'disabled'} aria-label="打开${esc(item.filename)}所在位置">打开位置</button></article>`;
-      }).join('')}</div>` : `<div class="empty-panel"><span class="empty-illustration">${icon('download')}</span><div class="empty-copy"><h2>${ready ? '还没有下载记录' : readError ? '暂时无法读取下载记录' : '正在读取下载记录'}</h2><p>${ready ? '从豆包网页下载的文件会自动按账号归档。' : esc(readError || '正在读取本机记录。')}</p></div><button class="button button-secondary" data-action="${readError && !ready ? 'retry-state' : 'go-workspace'}">${readError && !ready ? '重试读取' : '打开网页工作台'}${icon('arrow')}</button></div>`;
+        const missing = item.state !== 'progressing' && item.fileExists === false;
+        const statusText = `${labels[item.state] || '状态未知'}${item.state === 'progressing' && percent !== null ? ` ${percent}%` : ''}`;
+        const actions = item.state === 'progressing'
+          ? `<button class="button button-secondary button-small" data-action="cancel-download" data-id="${esc(item.id)}" aria-label="取消下载${esc(item.filename)}">取消下载</button>`
+          : `${item.state === 'completed' && !missing ? `<button class="button button-secondary button-small" data-action="open-download" data-id="${esc(item.id)}" aria-label="打开文件${esc(item.filename)}">打开文件</button>` : ''}<button class="button button-secondary button-small" data-action="reveal-download" data-id="${esc(item.id)}" ${item.path && !missing ? '' : 'disabled'} aria-label="打开${esc(item.filename)}所在位置">打开位置</button><button class="icon-button" data-action="remove-download" data-id="${esc(item.id)}" aria-label="移除${esc(item.filename)}的记录" title="移除记录">${icon('trash')}</button>`;
+        return `<article class="download-item"><span class="stat-icon blue">${icon('download')}</span><div class="download-details"><h2 title="${esc(item.filename)}">${esc(item.filename)}</h2><p>${esc(item.accountName || '已移除的账号')}<span> · ${esc(statusText)}</span>${missing ? '<span class="download-missing-tag"> · 文件已移动或删除</span>' : ''}</p>${progress}<small>${esc(size)}${started ? ` · ${esc(started)}` : ''}</small></div><div class="download-item-actions">${actions}</div></article>`;
+      }).join('')}</div>` : `<div class="no-results">${icon('search')}<h3>没有匹配的下载记录</h3><p>试试其他关键词，或切换账号筛选。</p><button class="button button-secondary button-small" data-action="clear-download-filter">清除筛选</button></div>`;
     }
     function renderDesktop() {
+      const ws = workspace();
       document.body.classList.toggle('accounts-empty', ready && accounts().length === 0);
       $('nav-count').textContent = accounts().length;
       $('stat-total').textContent = accounts().length;
       $('stat-ready').textContent = accounts().filter(account => phase(account.id) === 'loaded').length;
       $('stat-groups').textContent = new Set(accounts().map(account => account.group)).size;
-      const accountKey = JSON.stringify([snapshot.state.accounts, snapshot.state.density, accounts().map(account => phase(account.id)), ready, readError]);
+      const accountKey = JSON.stringify([snapshot.state.accounts, snapshot.state.density, accounts().map(account => [phase(account.id), isHibernated(account.id), activeViews().has(account.id)]), ready, readError]);
       if (accountKey !== accountSignature) { accountSignature = accountKey; renderDesktopFilters(); renderDesktopCards(); }
       // Workspace markup only displays phase/error metadata. Page title and URL
       // changes are frequent in an SPA and should not rebuild the full account rail.
-      const selectedRuntimeError = runtime(snapshot.state.selectedAccountId).error || '';
-      const workspaceState = JSON.stringify([snapshot.state.accounts, snapshot.state.selectedAccountId, accounts().map(account => phase(account.id)), selectedRuntimeError, ready]);
-      if (workspaceState !== workspaceSignature) { workspaceSignature = workspaceState; renderDesktopWorkspace(); }
+      const railKey = JSON.stringify([snapshot.state.accounts, snapshot.state.selectedAccountId, ws.splitEnabled, ws.secondaryAccountId, accounts().map(account => [phase(account.id), isHibernated(account.id)]), ready]);
+      if (railKey !== railSignature) { railSignature = railKey; renderDesktopRail(); }
+      const primaryMeta = runtime(snapshot.state.selectedAccountId);
+      const secondaryMeta = runtime(ws.secondaryAccountId);
+      const workspaceKeyState = JSON.stringify([
+        snapshot.state.accounts,
+        snapshot.state.selectedAccountId,
+        ws.splitEnabled,
+        ws.secondaryAccountId,
+        ws.splitRatio,
+        ws.accountSettings,
+        ws.activeViewIds,
+        phase(snapshot.state.selectedAccountId),
+        isHibernated(snapshot.state.selectedAccountId),
+        primaryMeta.error || '',
+        Boolean(primaryMeta.canGoBack),
+        Boolean(primaryMeta.canGoForward),
+        Boolean(primaryMeta.url),
+        phase(ws.secondaryAccountId),
+        isHibernated(ws.secondaryAccountId),
+        secondaryMeta.error || '',
+        Boolean(secondaryMeta.canGoBack),
+        Boolean(secondaryMeta.canGoForward),
+        Boolean(secondaryMeta.url),
+        ready,
+      ]);
+      if (workspaceKeyState !== workspaceSignature) { workspaceSignature = workspaceKeyState; renderDesktopWorkspace(); }
+      renderWorkspacePresets();
       const downloadsKey = JSON.stringify([snapshot.downloads, ready, readError]);
       if (downloadsKey !== downloadSignature) { downloadSignature = downloadsKey; renderDownloads(); }
-      const settingsKey = JSON.stringify([snapshot.app, ready, readError]);
+      const settingsKey = JSON.stringify([snapshot.app, ws.maxActiveViews, ws.presets, ws.activeViewIds?.length || 0, ready, readError]);
       if (settingsKey !== settingsSignature) {
         settingsSignature = settingsKey;
         themeReady = ready;
@@ -434,6 +746,14 @@
         $('data-directory').textContent = snapshot.app?.dataPath || '尚未读取';
         $('downloads-directory').textContent = snapshot.app?.downloadsPath || '尚未读取';
         $('desktop-storage-status').textContent = ready ? '主进程本机持久化' : readError ? '读取失败' : '正在读取';
+        const keepaliveUsage = $('desktop-keepalive-usage');
+        if (keepaliveUsage) keepaliveUsage.textContent = `当前运行 ${ws.activeViewIds?.length || 0} / ${ws.maxActiveViews || 3} 个网页；超出上限自动释放最早未使用的网页内存，保留登录态。`;
+        document.querySelectorAll('[data-action="set-max-views"]').forEach(button => {
+          const active = Number(button.dataset.limit) === (ws.maxActiveViews || 3);
+          button.classList.toggle('selected', active);
+          button.setAttribute('aria-pressed', String(active));
+          button.disabled = !ready;
+        });
       }
       document.querySelectorAll('[data-action="add"]').forEach(button => { button.disabled = !ready; });
       ['comfortable', 'compact'].forEach(density => {
@@ -496,6 +816,7 @@
     async function chooseWorkspaceAccount(id, openPage = false) {
       if (!ready || disposed || !accounts().some(account => account.id === id)) return;
       if (!switching && snapshot.state.selectedAccountId === id) {
+        if (openPage && isHibernated(id)) await persist('wakeAccount', id);
         if (openPage) location.hash = 'workspace';
         $('workspace-account-select').value = id;
         scheduleWorkspace(); return;
@@ -509,6 +830,7 @@
           await requestWorkspace(null, true);
           if (disposed || generation !== accountSelectionGeneration) return;
           if (snapshot.state.selectedAccountId !== id) await persist('selectAccount', id);
+          if (openPage && isHibernated(id)) await persist('wakeAccount', id);
           if (generation === accountSelectionGeneration && openPage) location.hash = 'workspace';
         } finally {
           if (generation === accountSelectionGeneration) {
@@ -526,6 +848,33 @@
       accountSelectionQueue = task.catch(() => {});
       return task;
     }
+    async function chooseSecondaryAccount(id) {
+      if (!ready || disposed || !accounts().some(account => account.id === id)) return;
+      if (!switching && workspace().secondaryAccountId === id) {
+        $('secondary-account-select').value = id;
+        scheduleWorkspace(); return;
+      }
+      const generation = ++accountSelectionGeneration;
+      switching = true;
+      $('secondary-account-select').setAttribute('aria-busy', 'true');
+      const task = accountSelectionQueue.then(async () => {
+        if (disposed || generation !== accountSelectionGeneration) return;
+        try {
+          await requestWorkspace(null, true);
+          if (disposed || generation !== accountSelectionGeneration) return;
+          if (workspace().secondaryAccountId !== id) await persist('setSecondaryAccount', id);
+        } finally {
+          if (generation === accountSelectionGeneration) {
+            switching = false;
+            $('secondary-account-select').value = secondary()?.id || '';
+            $('secondary-account-select').removeAttribute('aria-busy');
+            scheduleWorkspace();
+          }
+        }
+      });
+      accountSelectionQueue = task.catch(() => {});
+      return task;
+    }
     function closeMenus() { document.querySelectorAll('.card-menu[open]').forEach(menu => menu.removeAttribute('open')); }
     async function accountDialog(id) {
       if (!ready) return;
@@ -538,6 +887,7 @@
       $('form-name').value = account?.name || '';
       $('form-group').innerHTML = groups().map(name => `<option>${esc(name)}</option>`).join('');
       $('form-group').value = account?.group || (groups().includes(group) ? group : '常用');
+      if ($('form-start-url')) $('form-start-url').value = account ? accountSettings(account.id).startUrl : '';
       $('form-note').value = account?.note || '';
       $('account-dialog-title').textContent = account ? '编辑账号' : '新建账号';
       if (await showDialog($('account-dialog'))) $('form-name').focus();
@@ -567,13 +917,13 @@
       } finally { fetching = false; renderDesktop(); scheduleWorkspace(); }
     }
     async function handleDesktopAction(target) {
-      const { action, id } = target.dataset;
+      const { action, id, pane } = target.dataset;
       const account = accounts().find(item => item.id === id);
       if (action === 'open' || action === 'select-account') {
         if (account) await chooseWorkspaceAccount(id, action === 'open');
         return;
       }
-      const key = `${action}:${id || ''}`;
+      const key = `${action}:${pane || ''}:${id || ''}`;
       if (pending.has(key)) return;
       pending.add(key);
       try {
@@ -581,17 +931,145 @@
           case 'add': await accountDialog(); break;
           case 'edit': if (account) await accountDialog(id); break;
           case 'pin': if (account) await persist('updateAccount', { id: account.id, name: account.name, group: account.group, note: account.note, color: account.color, pinned: !account.pinned }); break;
-          case 'toggle-account-rail':
+          case 'toggle-account-rail': {
             await requestWorkspace(null, true);
-            accountRailVisible = !accountRailVisible;
-            document.body.classList.toggle('workspace-rail-open', accountRailVisible);
-            $('account-rail-toggle').setAttribute('aria-expanded', String(accountRailVisible));
-            $('account-rail-toggle').setAttribute('aria-label', accountRailVisible ? '收起账号列表' : '展开账号列表');
-            $('account-rail-toggle').title = accountRailVisible ? '收起账号列表' : '展开账号列表';
+            const nextVisible = !accountRailVisible;
+            workspaceTransitioning = true;
+            try {
+              await motion.rail($('workspace-account-rail'), nextVisible, () => {
+                accountRailVisible = nextVisible;
+                document.body.classList.toggle('workspace-rail-open', accountRailVisible);
+                $('account-rail-toggle').setAttribute('aria-expanded', String(accountRailVisible));
+                $('account-rail-toggle').setAttribute('aria-label', accountRailVisible ? '收起账号列表' : '展开账号列表');
+                $('account-rail-toggle').title = accountRailVisible ? '收起账号列表 (Ctrl+B)' : '展开账号列表 (Ctrl+B)';
+              });
+            } finally {
+              workspaceTransitioning = false;
+              scheduleWorkspace();
+            }
+            break;
+          }
+          case 'open-quick-switch': await desktopQuickSwitcher.open(); break;
+          case 'toggle-split':
+            if (accounts().length < 2) { notify('至少需要 2 个账号才能开启分屏双开。'); break; }
+            await requestWorkspace(null, true);
+            await persist('setSplitConfig', { enabled: !isSplitActive() });
             scheduleWorkspace();
             break;
+          case 'close-split':
+            await requestWorkspace(null, true);
+            await persist('setSplitConfig', { enabled: false });
+            scheduleWorkspace();
+            break;
+          case 'swap-split':
+            await requestWorkspace(null, true);
+            await persist('swapSplitAccounts');
+            scheduleWorkspace();
+            break;
+          case 'nav-back':
+          case 'nav-forward':
+          case 'nav-home': {
+            const targetAccount = paneAccount(pane);
+            if (!targetAccount) break;
+            const navAction = action.slice(4);
+            await persist('navigateAccount', { id: targetAccount.id, action: navAction });
+            if (navAction === 'home') scheduleWorkspace();
+            break;
+          }
+          case 'zoom-in':
+          case 'zoom-out':
+          case 'zoom-reset': {
+            const targetAccount = paneAccount(pane);
+            if (!targetAccount) break;
+            const currentZoom = Number(accountSettings(targetAccount.id).zoomFactor) || 1;
+            const nextZoom = action === 'zoom-reset'
+              ? 1
+              : Math.round(Math.max(0.75, Math.min(1.5, currentZoom + (action === 'zoom-in' ? 0.1 : -0.1))) * 100) / 100;
+            await persist('setAccountZoom', { id: targetAccount.id, zoomFactor: nextZoom });
+            break;
+          }
+          case 'copy-url': {
+            const targetAccount = paneAccount(pane);
+            if (!targetAccount) break;
+            const url = runtime(targetAccount.id).url || accountSettings(targetAccount.id).startUrl;
+            if (!url) { notify('当前页面还没有可复制的链接。'); break; }
+            await call('copyText', url);
+            notify('已复制当前页面链接。');
+            break;
+          }
+          case 'hibernate-pane': {
+            const targetAccount = paneAccount(pane);
+            if (!targetAccount) break;
+            await persist('hibernateAccount', targetAccount.id);
+            scheduleWorkspace();
+            notify(`已休眠「${targetAccount.name}」并释放内存，本机登录态已保留。`);
+            break;
+          }
+          case 'hibernate-account':
+            if (account) {
+              closeMenus();
+              await persist('hibernateAccount', id);
+              notify(`已休眠「${account.name}」并释放内存，本机登录态已保留。`);
+            }
+            break;
+          case 'wake-account': {
+            const targetAccount = paneAccount(pane);
+            if (!targetAccount) break;
+            await persist('wakeAccount', targetAccount.id);
+            scheduleWorkspace();
+            break;
+          }
+          case 'set-max-views': {
+            const limit = Number(target.dataset.limit);
+            if (ready && Number.isInteger(limit)) {
+              await persist('setMaxActiveViews', limit);
+              notify(`后台保活上限已调整为 ${limit} 个网页。`);
+            }
+            break;
+          }
+          case 'save-workspace-preset': {
+            const name = $('workspace-preset-name').value.trim();
+            if (!name) throw new Error('请先输入预设名称（最多 32 个字符）。');
+            await persist('saveWorkspacePreset', name);
+            $('workspace-preset-name').value = '';
+            $('workspace-preset-status').textContent = '已保存当前工作台预设。';
+            notify('工作台预设已保存。');
+            break;
+          }
+          case 'apply-workspace-preset': {
+            const presetId = $('workspace-preset-select').value;
+            if (!presetId) break;
+            await requestWorkspace(null, true);
+            await persist('applyWorkspacePreset', presetId);
+            scheduleWorkspace();
+            $('workspace-preset-status').textContent = '已应用所选工作台预设。';
+            notify('工作台预设已应用。');
+            break;
+          }
+          case 'remove-workspace-preset': {
+            const presetId = $('workspace-preset-select').value;
+            if (!presetId) break;
+            await persist('removeWorkspacePreset', presetId);
+            $('workspace-preset-status').textContent = '已删除所选工作台预设。';
+            break;
+          }
+          case 'create-backup': {
+            const result = await withoutWorkspace(() => call('createBackup'));
+            if (!result.canceled) notify(`本机设置备份已保存：${result.file}`);
+            break;
+          }
+          case 'restore-backup': {
+            const result = await withoutWorkspace(() => call('restoreBackup'));
+            if (result.canceled) break;
+            acceptSnapshot(result.snapshot);
+            scheduleWorkspace();
+            notify(`已恢复 ${result.accounts} 个账号配置与工作台设置；网页登录会话未更改。`);
+            break;
+          }
           case 'filter': group = target.dataset.group; renderDesktopFilters(); renderDesktopCards(); motion.refresh($('account-grid')); break;
           case 'clear-filter': group = '全部'; search = ''; $('account-search').value = ''; renderDesktopFilters(); renderDesktopCards(); motion.refresh($('account-grid')); break;
+          case 'download-filter': downloadAccountFilter = target.dataset.account || 'all'; renderDownloads(); break;
+          case 'clear-download-filter': downloadAccountFilter = 'all'; downloadSearch = ''; renderDownloads(); break;
           case 'view-grid': useList = false; renderDesktopCards(); motion.refresh($('account-grid')); break;
           case 'view-list': useList = true; renderDesktopCards(); motion.refresh($('account-grid')); break;
           case 'go-workspace': location.hash = 'workspace'; break;
@@ -611,14 +1089,30 @@
           case 'clear-account-data':
             if (account) { closeMenus(); await withoutWorkspace(() => persist('clearAccountData', id)); }
             break;
-          case 'reload-account':
-            if (selected()) { await call('reloadAccount', selected().id); scheduleWorkspace(); }
+          case 'reload-account': {
+            const targetAccount = paneAccount(pane);
+            if (targetAccount) { await call('reloadAccount', targetAccount.id); scheduleWorkspace(); }
             break;
-          case 'open-account-window': if (selected()) await call('openAccountWindow', selected().id); break;
+          }
+          case 'open-account-window': {
+            const targetAccount = paneAccount(pane);
+            if (targetAccount) await call('openAccountWindow', targetAccount.id);
+            break;
+          }
           case 'choose-download-directory': await withoutWorkspace(() => persist('chooseDownloadDirectory')); break;
           case 'open-downloads-directory': await call('openDownloadsDirectory'); break;
           case 'open-data-directory': await call('openDataDirectory'); break;
           case 'reveal-download': await call('revealDownload', id); break;
+          case 'open-download': await call('openDownload', id); break;
+          case 'cancel-download': acceptSnapshot(await call('cancelDownload', id)); notify('已取消下载。'); break;
+          case 'remove-download': acceptSnapshot(await call('removeDownload', id)); notify('已移除该下载记录。'); break;
+          case 'clear-downloads': {
+            const scope = target.dataset.scope || 'finished';
+            const result = await call('clearDownloads', scope);
+            if (result?.snapshot) acceptSnapshot(result.snapshot);
+            notify(result?.removed ? `已清理 ${result.removed} 条下载记录。` : '没有可清理的下载记录。');
+            break;
+          }
           case 'retry-state': await refreshState(); break;
           case 'reset': notify('桌面模式不提供原型数据恢复，不会导入演示账号。'); break;
           case 'confirm':
@@ -643,7 +1137,8 @@
       const editId = $('edit-id').value;
       const old = accounts().find(account => account.id === editId);
       if (editId && !old) { $('form-error').textContent = '该账号已被移除，请关闭后重新操作。'; return; }
-      const fields = { name, group: $('form-group').value, note: $('form-note').value, color: old?.color || M.COLORS[accounts().length % M.COLORS.length] };
+      const startUrl = $('form-start-url') ? $('form-start-url').value.trim() : '';
+      const fields = { name, group: $('form-group').value, note: $('form-note').value, color: old?.color || M.COLORS[accounts().length % M.COLORS.length], startUrl };
       const button = document.querySelector('#account-form [type="submit"]');
       saving = true;
       button.disabled = true;
@@ -667,12 +1162,14 @@
     $('app-mode').textContent = '桌面';
     $('session-note').textContent = '独立本机会话 · 登录以网页为准';
     document.querySelector('.sidebar-footer [data-action="about"]').textContent = '关于应用';
+    document.querySelector('.sidebar-footer [data-action="about"]').title = '关于豆包工作台';
+    document.querySelector('.brand').title = '返回账号总览';
     document.querySelector('.prototype-badge').innerHTML = `<span></span>桌面版 · 独立账号空间${icon('info')}`;
     $('overview-title').textContent = '账号总览';
     document.querySelector('.filter-toolbar').append(document.querySelector('.view-switch'));
     document.querySelectorAll('.nav-item').forEach(link => { const label = pages[link.dataset.page]; link.title = label; link.setAttribute('aria-label', label); });
     document.querySelector('.account-rail').id = 'workspace-account-rail';
-    document.querySelector('.web-toolbar').insertAdjacentHTML('afterbegin', `<button id="account-rail-toggle" class="icon-button account-rail-toggle" data-action="toggle-account-rail" aria-label="展开账号列表" title="展开账号列表" aria-controls="workspace-account-rail" aria-expanded="false">${icon('list')}</button>`);
+    document.querySelector('.web-toolbar').insertAdjacentHTML('afterbegin', `<button id="account-rail-toggle" class="icon-button account-rail-toggle" data-action="toggle-account-rail" aria-label="展开账号列表" title="展开账号列表 (Ctrl+B)" aria-controls="workspace-account-rail" aria-expanded="false">${icon('list')}</button>`);
     $('current-account').innerHTML = '<div class="current-account-name account-switcher"><span id="workspace-selected-avatar"></span><select id="workspace-account-select" aria-label="切换工作台账号" disabled><option value="">尚未创建账号</option></select></div>';
     $('workspace-status').title = '仅表示网页加载状态，不代表已登录';
     document.querySelector('.workspace-fallback').insertAdjacentHTML('beforeend', `<button id="workspace-create-account" class="button button-primary" data-action="add">${icon('plus')}新建账号</button>`);
@@ -695,8 +1192,52 @@
     document.querySelector('#account-form [type="submit"]').textContent = '保存账号';
     document.querySelector('#info-dialog .eyebrow').textContent = 'DOUBAO DESK';
     document.querySelector('[data-action="density-comfortable"]').closest('.setting-row').querySelector('p').textContent = '舒适与紧凑两种排列，偏好保存在本机。';
-    $('storage-status').closest('.settings-card').innerHTML = `<div class="settings-card-heading"><span class="stat-icon blue">${icon('lock')}</span><div><h2>本机数据与下载</h2><p>独立空间保存在本机，登录状态以网页为准。</p></div></div><div class="setting-row"><div><h3>账号与布局保存</h3><p>由桌面主进程持久化，不读取浏览器演示数据。</p></div><span class="subtle-badge" id="desktop-storage-status">正在读取</span></div><div class="setting-row directory-setting"><div><h3>本地数据目录</h3><p class="directory-path" id="data-directory">尚未读取</p><p>包含账号配置和独立空间资料，请妥善保管。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div><div class="setting-row directory-setting"><div><h3>下载根目录</h3><p class="directory-path" id="downloads-directory">尚未读取</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="choose-download-directory">选择下载目录</button><button class="button button-secondary button-small" data-action="open-downloads-directory">打开下载目录</button></div></div>`;
+    $('storage-status').closest('.settings-card').innerHTML = `<div class="settings-card-heading"><span class="stat-icon blue">${icon('lock')}</span><div><h2>本机数据与工作台</h2><p>独立空间保存在本机，登录状态以网页为准。</p></div></div><div class="setting-row"><div><h3>账号与布局保存</h3><p>由桌面主进程持久化，不读取浏览器演示数据。</p></div><span class="subtle-badge" id="desktop-storage-status">正在读取</span></div><div class="setting-row"><div><h3>后台保活账号数</h3><p id="desktop-keepalive-usage">超出上限自动释放最早未使用的网页内存，保留登录态。</p></div><div class="keepalive-switch" role="group" aria-label="后台保活账号数"><button class="button button-small" data-action="set-max-views" data-limit="2">2</button><button class="button button-small" data-action="set-max-views" data-limit="3">3</button><button class="button button-small" data-action="set-max-views" data-limit="4">4</button><button class="button button-small" data-action="set-max-views" data-limit="6">6</button></div></div><div class="setting-row directory-setting"><div><h3>本地数据目录</h3><p class="directory-path" id="data-directory">尚未读取</p><p>包含账号配置和独立空间资料，请妥善保管。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div><div class="setting-row directory-setting"><div><h3>下载根目录</h3><p class="directory-path" id="downloads-directory">尚未读取</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="choose-download-directory">选择下载目录</button><button class="button button-secondary button-small" data-action="open-downloads-directory">打开下载目录</button></div></div>`;
+    function renderDesktopDataTools() {
+      const note = document.querySelector('.settings-note');
+      if (!note || $('desktop-extra-settings')) return;
+      note.insertAdjacentHTML('beforebegin', `<div id="desktop-extra-settings"><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon blue">${icon('layers')}</span><div><h2>工作台预设</h2><p>保存主副屏账号与分屏比例，之后可快速恢复。</p></div></div><div class="setting-row"><label class="form-field preset-name-field">预设名称<input id="workspace-preset-name" maxlength="32" autocomplete="off" placeholder="例如：工作 / 日常"></label><button class="button button-secondary button-small" data-action="save-workspace-preset">保存当前布局</button></div><div class="setting-row"><label class="form-field preset-name-field">已保存预设<select id="workspace-preset-select"><option value="">选择一个预设</option></select></label><div class="directory-actions"><button class="button button-secondary button-small" data-action="apply-workspace-preset">应用</button><button class="button button-secondary button-small" data-action="remove-workspace-preset">删除</button></div></div><p class="settings-note-inline" id="workspace-preset-status" role="status" aria-live="polite"></p></div><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon sage">${icon('lock')}</span><div><h2>备份与恢复</h2><p>导出账号配置、主题、工作台布局和预设；不会包含 Cookie、网页登录态、下载记录或下载文件。</p></div></div><div class="setting-row"><div><h3>本机设置备份</h3><p>恢复前会显示内容摘要并要求确认；现有网页登录会话保持不变。</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="create-backup">导出备份</button><button class="button button-secondary button-small" data-action="restore-backup">恢复备份</button></div></div></div><div class="settings-card" id="data-health-card" hidden><div class="settings-card-heading"><span class="stat-icon sand">${icon('info')}</span><div><h2>数据文件自检</h2><p>启动时发现无法读取的配置文件时，会先保留原文件副本；可打开目录检查并恢复。</p></div></div><div id="data-health-messages" class="data-health-messages" role="status" aria-live="polite"></div><div class="setting-row"><div><h3>本机数据目录</h3><p>异常原文件以 <code>.invalid-时间戳.bak</code> 结尾保存。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div></div></div>`);
+      const select = $('workspace-preset-select');
+      select.addEventListener('change', () => {
+        $('workspace-preset-status').textContent = '';
+        syncWorkspacePresetButtons();
+      });
+      $('workspace-preset-name').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); document.querySelector('[data-action="save-workspace-preset"]').click(); } });
+    }
+    function syncWorkspacePresetButtons() {
+      const select = $('workspace-preset-select');
+      if (!select) return;
+      const presets = workspace().presets || [];
+      const selected = Boolean(select.value && presets.some(preset => preset.id === select.value));
+      document.querySelector('[data-action="apply-workspace-preset"]').disabled = !ready || !selected;
+      document.querySelector('[data-action="remove-workspace-preset"]').disabled = !ready || !selected;
+      document.querySelector('[data-action="save-workspace-preset"]').disabled = !ready || !snapshot.state.selectedAccountId || presets.length >= 20;
+      select.disabled = !ready || presets.length === 0;
+    }
+    function renderWorkspacePresets() {
+      const select = $('workspace-preset-select');
+      if (!select) return;
+      const presets = workspace().presets || [];
+      const selectedId = select.value;
+      const accountNames = accounts().map(account => [account.id, account.name]);
+      const renderKey = JSON.stringify([ready, presets, accountNames]);
+      if (select.dataset.renderKey !== renderKey) {
+        select.innerHTML = `<option value="">选择一个预设</option>${presets.map(preset => {
+          const primary = accounts().find(account => account.id === preset.primaryAccountId)?.name || '主账号已移除';
+          const secondary = preset.splitEnabled ? (accounts().find(account => account.id === preset.secondaryAccountId)?.name || '副账号已移除') : '单屏';
+          return `<option value="${esc(preset.id)}">${esc(preset.name)} · ${esc(primary)} / ${esc(secondary)}</option>`;
+        }).join('')}`;
+        select.dataset.renderKey = renderKey;
+        if (presets.some(preset => preset.id === selectedId)) select.value = selectedId;
+      }
+      syncWorkspacePresetButtons();
+      const card = $('data-health-card');
+      const warnings = snapshot.app?.warnings || [];
+      card.hidden = warnings.length === 0;
+      $('data-health-messages').innerHTML = warnings.map(message => `<p>${esc(message)}</p>`).join('');
+    }
     document.querySelector('.settings-note p').textContent = '移除管理项不会注销远端账号。清除本机登录资料需确认；登录、退出登录与账号状态以豆包网页为准。';
+    renderDesktopDataTools();
     bindThemePicker(async id => {
       const next = await call('setTheme', id);
       if (next?.app?.theme !== id) throw new Error('桌面主题保存结果无效，请重试。');
@@ -711,8 +1252,130 @@
     });
     $('account-search').addEventListener('input', event => { search = event.target.value; renderDesktopCards(); });
     $('workspace-account-select').addEventListener('change', event => { chooseWorkspaceAccount(event.target.value).catch(report); });
+    $('secondary-account-select').addEventListener('change', event => { chooseSecondaryAccount(event.target.value).catch(report); });
     $('account-form').addEventListener('submit', event => { event.preventDefault(); submitDesktopAccount().catch(report); });
+    const splitter = $('workspace-splitter');
+    const panesContainer = $('workspace-panes');
+    const updateSplitBadges = ratio => {
+      const leftPct = Math.round(ratio * 100);
+      const rightPct = 100 - leftPct;
+      $('primary-split-badge').textContent = `${leftPct}%`;
+      $('secondary-split-badge').textContent = `${rightPct}%`;
+      panesContainer.style.setProperty('--split-ratio', String(ratio));
+      splitter.setAttribute('aria-valuenow', String(leftPct));
+    };
+    const finishSplitDrag = async commit => {
+      if (!draggingSplit) return;
+      const finalRatio = draftSplitRatio;
+      draggingSplit = false;
+      draftSplitRatio = null;
+      splitter.classList.remove('dragging');
+      $('primary-split-badge').hidden = true;
+      $('secondary-split-badge').hidden = true;
+      try {
+        if (commit && typeof finalRatio === 'number') await persist('setSplitConfig', { ratio: finalRatio });
+        else updateSplitBadges(workspace().splitRatio ?? 0.5);
+      } catch (error) { report(error); }
+      finally { scheduleWorkspace(); }
+    };
+    splitter.addEventListener('pointerdown', event => {
+      if (!isSplitActive() || event.button !== 0) return;
+      event.preventDefault();
+      draggingSplit = true;
+      draftSplitRatio = workspace().splitRatio ?? 0.5;
+      splitter.classList.add('dragging');
+      splitter.setPointerCapture(event.pointerId);
+      updateSplitBadges(draftSplitRatio);
+      $('primary-split-badge').hidden = false;
+      $('secondary-split-badge').hidden = false;
+      requestWorkspace(null, true).catch(report);
+    });
+    splitter.addEventListener('pointermove', event => {
+      if (!draggingSplit) return;
+      const rect = panesContainer.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      draftSplitRatio = Math.round(Math.max(0.25, Math.min(0.75, (event.clientX - rect.left) / rect.width)) * 1000) / 1000;
+      updateSplitBadges(draftSplitRatio);
+    });
+    splitter.addEventListener('pointerup', () => { finishSplitDrag(true).catch(report); });
+    splitter.addEventListener('pointercancel', () => { finishSplitDrag(false).catch(report); });
+    splitter.addEventListener('dblclick', async () => {
+      if (!isSplitActive()) return;
+      try {
+        await requestWorkspace(null, true);
+        await persist('setSplitConfig', { ratio: 0.5 });
+      } catch (error) { report(error); }
+      finally { scheduleWorkspace(); }
+    });
+    splitter.addEventListener('keydown', async event => {
+      if (!isSplitActive() || !['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return;
+      event.preventDefault();
+      const current = workspace().splitRatio ?? 0.5;
+      const next = event.key === 'Home' ? 0.5 : Math.max(0.25, Math.min(0.75, Math.round((current + (event.key === 'ArrowRight' ? 0.05 : -0.05)) * 100) / 100));
+      try {
+        await requestWorkspace(null, true);
+        await persist('setSplitConfig', { ratio: next });
+      } catch (error) { report(error); }
+      finally { scheduleWorkspace(); }
+    });
+    const desktopQuickSwitcher = createQuickSwitcher({
+      getAccounts: accounts,
+      getSelectedId: () => snapshot.state.selectedAccountId,
+      getPhaseLabel: id => (isHibernated(id) ? '已休眠' : phaseLabels[phase(id)]),
+      openDialog: dialog => showDialog(dialog),
+      closeDialog: dialog => motion.closeDialog(dialog),
+      onSelectAccount: id => chooseWorkspaceAccount(id, true),
+      onNavigate: page => { location.hash = page; },
+      onAddAccount: () => accountDialog(),
+    });
+    function handleDesktopShortcut(payload) {
+      if (!payload || disposed || !ready) return;
+      const openDialog = document.querySelector('dialog[open]');
+      if (payload.action === 'quick-switch') {
+        if (!openDialog || openDialog.id === 'quick-switcher') desktopQuickSwitcher.open().catch(report);
+        return;
+      }
+      if (openDialog || modalPending) return;
+      const sorted = M.filterAccounts(accounts());
+      switch (payload.action) {
+        case 'select-index': {
+          const target = sorted[payload.index];
+          if (target) chooseWorkspaceAccount(target.id, true).catch(report);
+          break;
+        }
+        case 'cycle-next':
+        case 'cycle-prev': {
+          if (sorted.length < 2) break;
+          const idx = sorted.findIndex(item => item.id === snapshot.state.selectedAccountId);
+          const step = payload.action === 'cycle-next' ? 1 : -1;
+          const next = sorted[(Math.max(0, idx) + step + sorted.length) % sorted.length];
+          if (next) chooseWorkspaceAccount(next.id, true).catch(report);
+          break;
+        }
+        case 'toggle-rail':
+          if (document.body.dataset.page === 'workspace') handleDesktopAction($('account-rail-toggle')).catch(report);
+          break;
+        case 'reload':
+          if (document.body.dataset.page === 'workspace' && selected()) handleDesktopAction({ dataset: { action: 'reload-account', pane: 'primary' } }).catch(report);
+          break;
+        case 'go-back':
+          if (document.body.dataset.page === 'workspace' && selected()) handleDesktopAction({ dataset: { action: 'nav-back', pane: 'primary' } }).catch(report);
+          break;
+        case 'go-forward':
+          if (document.body.dataset.page === 'workspace' && selected()) handleDesktopAction({ dataset: { action: 'nav-forward', pane: 'primary' } }).catch(report);
+          break;
+        case 'zoom-in':
+        case 'zoom-out':
+        case 'zoom-reset':
+          if (document.body.dataset.page === 'workspace' && selected()) handleDesktopAction({ dataset: { action: payload.action, pane: 'primary' } }).catch(report);
+          break;
+      }
+    }
     document.addEventListener('keydown', event => {
+      if (typeof bridge.onShortcut !== 'function') {
+        const mod = event.ctrlKey || event.metaKey;
+        if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') { event.preventDefault(); handleDesktopShortcut({ action: 'quick-switch' }); return; }
+      }
       if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !document.querySelector('dialog[open]') && !/INPUT|TEXTAREA|SELECT/.test(event.target.tagName) && !$('page-overview').hidden) { event.preventDefault(); $('account-search').focus(); }
       if (event.key === 'Escape') closeMenus();
     });
@@ -731,6 +1394,7 @@
     });
     const resizeObserver = new ResizeObserver(scheduleWorkspace);
     resizeObserver.observe(canvas);
+    if (secondaryCanvas) resizeObserver.observe(secondaryCanvas);
     window.addEventListener('resize', scheduleWorkspace);
     window.addEventListener('scroll', scheduleWorkspace, true);
     window.addEventListener('hashchange', navigateDesktop);
@@ -749,6 +1413,12 @@
       if (subscription && typeof subscription.then === 'function') subscription.then(storeUnsubscribe).catch(report);
       else storeUnsubscribe(subscription);
     } catch (error) { report(error); }
+    try {
+      if (typeof bridge.onShortcut === 'function') {
+        const stopShortcut = bridge.onShortcut(payload => { try { handleDesktopShortcut(payload); } catch (error) { report(error); } });
+        if (typeof stopShortcut === 'function') unsubscribeShortcut = stopShortcut;
+      }
+    } catch (error) { report(error); }
     refreshState().catch(report);
     window.addEventListener('beforeunload', () => {
       disposed = true;
@@ -757,6 +1427,7 @@
       resizeObserver.disconnect();
       dialogObserver.disconnect();
       if (unsubscribe) Promise.resolve().then(unsubscribe).catch(() => {});
+      if (unsubscribeShortcut) Promise.resolve().then(unsubscribeShortcut).catch(() => {});
       // Main also owns lifecycle cleanup; do not leave rejected teardown IPCs.
       Promise.resolve().then(() => bridge.hideWorkspace()).catch(() => {});
     }, { once: true });

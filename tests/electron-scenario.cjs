@@ -174,7 +174,7 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     assert.equal(await a.executeJavaScript('typeof window.doubaoDesktop'), 'undefined');
     assert.equal(a.getLastWebPreferences().sandbox, true);
     await a.executeJavaScript("document.cookie='isolation_probe=alpha; max-age=86400; path=/'; localStorage.setItem('isolation_probe','alpha')");
-    const b = await open(second.id);
+    let b = await open(second.id);
     assert.equal(await b.executeJavaScript("localStorage.getItem('isolation_probe')"), null);
     assert.ok(!(await b.executeJavaScript('document.cookie')).includes('alpha'));
     await b.executeJavaScript("document.cookie='isolation_probe=beta; max-age=86400; path=/'; localStorage.setItem('isolation_probe','beta')");
@@ -205,7 +205,7 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     const boundsBeforeThemes = await workspaceBounds(first.id);
     const accountsBeforeThemes = fs.readFileSync(store.accountsFile, 'utf8');
     const stateBeforeThemes = JSON.stringify(store.state);
-    assert.deepEqual(Object.keys(store.state).sort(), ['accounts', 'density', 'selectedAccountId', 'version']);
+    assert.deepEqual(Object.keys(store.state).sort(), ['accounts', 'density', 'selectedAccountId', 'sortOrder', 'version']);
     for (const account of store.state.accounts) assert.deepEqual(Object.keys(account).sort(), ['color', 'group', 'id', 'name', 'note', 'pinned']);
     const remoteInjections = [];
     const remoteRestorers = [];
@@ -303,6 +303,52 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     await until(() => controller.entries.get(first.id).view.getVisible(), 'native page restored on workspace');
     passed('graphite preserves native workspace bounds and hides/restores the native page for dialogs/navigation');
 
+    // Exercise v0.3.0 split view, swap, zoom, hibernate/wake, and keep-alive limit.
+    await ui("document.getElementById('split-toggle-button').click()");
+    await until(async () => {
+      const firstEntry = controller.entries.get(first.id);
+      const secondEntry = controller.entries.get(second.id);
+      if (!firstEntry?.view.getVisible() || !secondEntry?.view.getVisible()) return false;
+      const left = firstEntry.view.getBounds();
+      const right = secondEntry.view.getBounds();
+      return left.width > 100 && right.width > 100 && left.x + left.width <= right.x + 2;
+    }, 'both split panes mount side-by-side non-overlapping native views');
+    await ui("document.getElementById('split-swap-button').click()");
+    await until(() => store.state.selectedAccountId === second.id && store.workspace.secondaryAccountId === first.id, 'swap split panes');
+    await ui("document.getElementById('split-swap-button').click()");
+    await until(() => store.state.selectedAccountId === first.id && store.workspace.secondaryAccountId === second.id, 'swap split panes back');
+    await ui("document.querySelector('[data-action=\"zoom-in\"][data-pane=\"primary\"]').click()");
+    await until(() => Math.abs(store.getAccountSettings(first.id).zoomFactor - 1.1) < 0.01 && Math.abs(controller.entries.get(first.id).view.webContents.getZoomFactor() - 1.1) < 0.02, 'zoom applied to primary native view');
+    await ui("document.querySelector('[data-action=\"zoom-reset\"][data-pane=\"primary\"]').click()");
+    await until(() => store.getAccountSettings(first.id).zoomFactor === 1, 'zoom reset to 100%');
+    await ui("document.querySelector('[data-action=\"hibernate-pane\"][data-pane=\"secondary\"]').click()");
+    await until(() => !controller.entries.has(second.id) && controller.runtime[second.id]?.hibernated === true, 'secondary pane hibernated and view closed');
+    assert.ok((await controller.getSession(second.id).cookies.get({ name: 'isolation_probe' })).some(cookie => cookie.value === 'beta'), 'hibernation preserves account cookies');
+    await ui("document.getElementById('secondary-wake').click()");
+    await until(() => controller.entries.get(second.id)?.view.getVisible() && controller.runtime[second.id]?.phase === 'loaded', 'secondary pane wakes back up');
+    b = controller.entries.get(second.id).view.webContents;
+    await ui("location.hash='settings'");
+    await until(() => ui("return document.body.dataset.page === 'settings' && Boolean(document.getElementById('workspace-preset-select'))"), 'workspace preset settings visible');
+    await ui("document.getElementById('workspace-preset-name').value='回归测试布局'; document.querySelector('[data-action=save-workspace-preset]').click()");
+    await until(() => store.workspace.presets.length === 1, 'workspace preset saved from split layout through settings UI');
+    const presetId = store.workspace.presets[0].id;
+    assert.equal(store.workspace.presets[0].name, '回归测试布局');
+    assert.equal(store.workspace.presets[0].splitEnabled, true);
+    assert.equal(store.workspace.presets[0].secondaryAccountId, second.id);
+    assert.equal(store.workspace.presets[0].splitRatio, store.workspace.splitRatio);
+    store.select(second.id);
+    store.setSplitConfig({ enabled: false });
+    await ui(`document.getElementById('workspace-preset-select').value=${JSON.stringify(presetId)}; document.getElementById('workspace-preset-select').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('[data-action=apply-workspace-preset]').click()`);
+    await until(() => store.state.selectedAccountId === first.id && store.workspace.splitEnabled && store.workspace.secondaryAccountId === second.id, 'workspace preset applied from settings UI');
+    assert.ok(await ui("return !document.querySelector('[data-action=apply-workspace-preset]').disabled && !document.querySelector('[data-action=remove-workspace-preset]').disabled"), 'selecting a preset enables apply and remove immediately');
+    await ui("document.querySelector('[data-action=remove-workspace-preset]').click()");
+    await until(() => store.workspace.presets.length === 0, 'workspace preset removed from settings UI');
+    await ui("document.querySelector('[data-action=close-split]').click()");
+    await until(() => store.workspace.splitEnabled === false && !controller.entries.get(second.id)?.view.getVisible(), 'closing split returns to single pane');
+    await ui("location.hash='workspace'");
+    await workspaceBounds(first.id);
+    passed('workspace presets save, restore and delete split layouts through settings, with immediate button state updates');
+
     const uploadFile = path.join(store.directory, 'upload-probe.txt');
     fs.writeFileSync(uploadFile, 'upload probe', 'utf8');
     a.debugger.attach('1.3');
@@ -323,6 +369,57 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     for (const record of store.downloads) assert.equal(fs.readFileSync(record.path, 'utf8'), 'doubao-desk-download-probe');
     assert.equal(store.downloads.filter(record => record.accountId === first.id).length, 2);
     passed('downloads are recorded, separated by account and do not overwrite duplicates');
+
+    await ui("location.hash='settings'");
+    await until(() => ui("return document.body.dataset.page === 'settings' && Boolean(document.getElementById('data-health-card'))"), 'data tools settings visible');
+    const warning = 'self-test: damaged config copy preserved';
+    store.warnings.push(warning);
+    controller.publish();
+    await until(() => ui("return !document.getElementById('data-health-card').hidden && document.getElementById('data-health-messages').textContent.includes('self-test: damaged config copy preserved')"), 'data health warning appears in preferences');
+    store.warnings.pop();
+    controller.publish();
+    await until(() => ui("return document.getElementById('data-health-card').hidden"), 'data health card hides when warnings clear');
+
+    const { dialog } = require('electron');
+    const originalDialogs = { showSaveDialog: dialog.showSaveDialog, showOpenDialog: dialog.showOpenDialog, showMessageBox: dialog.showMessageBox };
+    const backupFile = path.join(store.directory, 'electron-settings-backup.json');
+    const confirmationResponses = [0, 1];
+    let confirmationCount = 0;
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: backupFile });
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [backupFile] });
+    dialog.showMessageBox = async (_window, options) => {
+      confirmationCount++;
+      assert.match(options.detail, /Cookie/);
+      assert.match(options.detail, /下载记录/);
+      return { response: confirmationResponses.shift() };
+    };
+    try {
+      const downloadsBeforeRestore = fs.readFileSync(store.downloadsFile);
+      await ui("document.querySelector('[data-action=\"create-backup\"]').click()");
+      await until(() => fs.existsSync(backupFile), 'settings backup exported through native save dialog');
+      const exported = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
+      assert.equal(exported.format, 'doubao-desk-backup');
+      assert.equal(Object.hasOwn(exported, 'downloads'), false);
+      assert.equal(Object.hasOwn(exported, 'cookies'), false);
+      await ui("document.querySelector('[data-action=\"restore-backup\"]').click()");
+      await until(() => confirmationCount === 1, 'restore preview can be cancelled');
+      assert.equal(store.state.accounts.length, 2, 'cancel must not change account data');
+      await ui("document.querySelector('[data-action=\"restore-backup\"]').click()");
+      await until(() => confirmationCount === 2 && store.state.accounts.length === 2 && controller.entries.size === 0, 'confirmed restore replaces configuration and closes old native views');
+      assert.equal(store.downloads.length, 3, 'restore retains the destination download history');
+      assert.deepEqual(fs.readFileSync(store.downloadsFile), downloadsBeforeRestore);
+      assert.ok((await controller.getSession(first.id).cookies.get({ name: 'isolation_probe' })).some(cookie => cookie.value === 'alpha'));
+      assert.ok((await controller.getSession(second.id).cookies.get({ name: 'isolation_probe' })).some(cookie => cookie.value === 'beta'));
+      await ui("location.hash='workspace'");
+      await workspaceBounds(first.id);
+      passed('settings export, restore summary/cancel/confirmation, corruption warning and session/download exclusions work through Electron IPC');
+    } finally {
+      dialog.showSaveDialog = originalDialogs.showSaveDialog;
+      dialog.showOpenDialog = originalDialogs.showOpenDialog;
+      dialog.showMessageBox = originalDialogs.showMessageBox;
+    }
+    await ui("location.hash='workspace'");
+    await workspaceBounds(first.id);
     await ui("await window.doubaoDesktop.setDensity('compact')");
     assert.equal(store.state.density, 'compact');
     assert.ok(!fs.readFileSync(store.accountsFile, 'utf8').includes('alpha'));

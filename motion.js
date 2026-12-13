@@ -8,7 +8,7 @@
   const EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
   // Keep label fills until the shell finishes; clearing a short fade early can
   // flash text back while the containing sidebar is still moving.
-  const DURATIONS = Object.freeze({ page: 160, refresh: 140, open: 180, close: 120, theme: 220, workspaceShell: 240, workspaceLabels: 100, workspacePage: 280 });
+  const DURATIONS = Object.freeze({ page: 160, refresh: 140, open: 180, close: 120, theme: 220, rail: 180, workspaceShell: 240, workspaceLabels: 100, workspacePage: 280 });
   const WORKSPACE_SHELL_PROPERTIES = Object.freeze(['width', 'flexBasis', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft']);
   const WORKSPACE_NAV_PROPERTIES = Object.freeze(['marginTop', 'gap']);
   const WORKSPACE_NAV_ITEM_PROPERTIES = Object.freeze(['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'minHeight']);
@@ -25,6 +25,7 @@
     let lastPage = null;
     let themeTimer = null;
     let workspaceShell = null;
+    let workspaceRail = null;
     let disposed = false;
     const reduced = () => disposed || media?.matches === true;
 
@@ -45,6 +46,14 @@
       win.clearTimeout(transition.timer);
       doc.body.classList.remove('workspace-shell-transitioning');
       for (const element of transition.elements) stop(element);
+    }
+    function cancelWorkspaceRail() {
+      const transition = workspaceRail;
+      if (!transition) return;
+      workspaceRail = null;
+      win.clearTimeout(transition.timer);
+      doc.body.classList.remove('workspace-rail-transitioning');
+      stop(transition.element);
     }
     function play(element, frames, duration, holdUntilGroupEnds = false) {
       stop(element);
@@ -250,6 +259,41 @@
       if (desktopMode) return Promise.resolve();
       return play(element, [{ opacity: 0.9 }, { opacity: 1 }], DURATIONS.page);
     }
+    function rail(element, open, update) {
+      const interrupted = !!workspaceRail;
+      const readRail = (collapsed, live) => {
+        if (collapsed && !live) return { width: '0px', paddingLeft: '0px', paddingRight: '0px', opacity: 0 };
+        const style = win.getComputedStyle?.(element);
+        const rectWidth = typeof element?.getBoundingClientRect === 'function' ? element.getBoundingClientRect().width : NaN;
+        const width = Number.isFinite(rectWidth) ? `${rectWidth}px` : (style?.width && style.width !== 'auto' ? style.width : '0px');
+        const opacity = live && Number.isFinite(parseFloat(style?.opacity)) ? parseFloat(style.opacity) : 1;
+        return {
+          width,
+          paddingLeft: style?.paddingLeft && style.paddingLeft !== 'auto' ? style.paddingLeft : '0px',
+          paddingRight: style?.paddingRight && style.paddingRight !== 'auto' ? style.paddingRight : '0px',
+          opacity,
+        };
+      };
+      const canAnimate = !!(element && typeof element.animate === 'function' && !reduced());
+      const startFrame = canAnimate ? readRail(open, interrupted) : null;
+      cancelWorkspaceRail();
+      update?.();
+      if (!canAnimate) return Promise.resolve();
+      const endFrame = readRail(!open, false);
+      doc.body.classList.add('workspace-rail-transitioning');
+      const transition = { element, timer: null, promise: null };
+      workspaceRail = transition;
+      const finishRail = () => {
+        if (workspaceRail !== transition) return;
+        workspaceRail = null;
+        win.clearTimeout(transition.timer);
+        doc.body.classList.remove('workspace-rail-transitioning');
+        stop(element);
+      };
+      transition.timer = win.setTimeout(finishRail, DURATIONS.rail + 120);
+      transition.promise = play(element, [startFrame, endFrame], DURATIONS.rail, true).then(finishRail);
+      return transition.promise;
+    }
     function refresh(element) {
       if (!element || element.closest('[hidden]')) return;
       // Feedback for explicit view/filter changes only, never each search key
@@ -309,24 +353,27 @@
     function preferenceChanged() {
       if (!media.matches) return;
       cancelWorkspaceShell();
+      cancelWorkspaceRail();
       for (const element of active.keys()) stop(element);
       stopTheme();
     }
     media?.addEventListener?.('change', preferenceChanged);
     // Fixed pixel keyframes must not survive a responsive breakpoint change.
     // Cancellation releases layoutSettled at the new CSS geometry.
-    win.addEventListener?.('resize', cancelWorkspaceShell);
+    const handleResize = () => { cancelWorkspaceShell(); cancelWorkspaceRail(); };
+    win.addEventListener?.('resize', handleResize);
     function dispose() {
       disposed = true;
       media?.removeEventListener?.('change', preferenceChanged);
-      win.removeEventListener?.('resize', cancelWorkspaceShell);
+      win.removeEventListener?.('resize', handleResize);
       stopTheme();
       closing.clear();
       cancelWorkspaceShell();
+      cancelWorkspaceRail();
       for (const element of active.keys()) stop(element);
       lastPage = null;
     }
-    return Object.freeze({ page, refresh, openDialog, closeDialog, changeTheme, dispose });
+    return Object.freeze({ page, rail, refresh, openDialog, closeDialog, changeTheme, dispose });
   }
   return Object.freeze({ EASING, DURATIONS, createMotion });
 });

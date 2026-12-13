@@ -944,3 +944,143 @@ html[data-theme] .theme-picker:disabled .theme-option-copy strong,
 html[data-theme] .theme-option input:disabled ~ .theme-option-copy strong {
   color: var(--muted);
 }
+
+html[data-theme] .desktop-mode #secondary-account-select {
+  background: var(--control-bg);
+  border-color: var(--control-border);
+  color: var(--text);
+  caret-color: var(--accent);
+}
+
+html[data-theme] .desktop-mode #secondary-account-select:disabled {
+  background: var(--surface-muted);
+  color: var(--muted);
+  -webkit-text-fill-color: var(--muted);
+  opacity: 1;
+}
+
+html[data-theme] .desktop-mode .zoom-group {
+  background: var(--control-bg);
+  border-color: var(--control-border);
+}
+
+html[data-theme] .desktop-mode .zoom-readout {
+  color: var(--muted);
+}
+
+html[data-theme] .desktop-mode .zoom-readout:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+html[data-theme] .desktop-mode .split-toggle-button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+html[data-theme] .workspace-splitter {
+  background: var(--sidebar);
+  border-color: var(--line);
+}
+
+html[data-theme] .workspace-splitter > span {
+  background: var(--border-strong);
+}
+
+html[data-theme] .workspace-splitter:hover > span,
+html[data-theme] .workspace-splitter:focus-visible > span,
+html[data-theme] .workspace-splitter.dragging > span {
+  background: var(--accent);
+}
+
+html[data-theme] .split-drag-badge {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+html[data-theme] .desktop-mode .keepalive-switch {
+  background: var(--switch-bg);
+}
+
+html[data-theme] .desktop-mode .keepalive-switch .button {
+  background: transparent;
+  color: var(--muted);
+}
+
+html[data-theme] .desktop-mode .keepalive-switch .button.selected {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow-control);
+}
+
+html[data-theme] .desktop-mode .account-status.phase-hibernated {
+  color: var(--muted);
+}
+
+html[data-theme] .desktop-mode .account-status.phase-hibernated .status-dot {
+  background: var(--icon);
+}
+
+html[data-theme] .quick-switch-trigger {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+html[data-theme] .quick-switch-trigger:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--accent);
+}
+
+html[data-theme] .quick-switch-trigger kbd,
+html[data-theme] .quick-switch-meta kbd,
+html[data-theme] .quick-switch-foot kbd {
+  background: var(--surface-muted);
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+html[data-theme] .quick-switch-head,
+html[data-theme] .quick-switch-foot {
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+html[data-theme] .quick-switch-foot {
+  background: var(--sidebar);
+}
+
+html[data-theme] .quick-switch-head input {
+  color: var(--text);
+  caret-color: var(--accent);
+}
+
+html[data-theme] .quick-switch-item {
+  color: var(--text);
+}
+
+html[data-theme] .quick-switch-item:hover,
+html[data-theme] .quick-switch-item.active {
+  background: var(--nav-active);
+  border-color: var(--control-border);
+}
+
+html[data-theme] .quick-switch-item.active .quick-switch-copy strong {
+  color: var(--accent-text);
+}
+
+html[data-theme] .quick-switch-section,
+html[data-theme] .quick-switch-copy small,
+html[data-theme] .quick-switch-meta,
+html[data-theme] .quick-switch-empty,
+html[data-theme] .quick-switch-item > .icon {
+  color: var(--muted);
+}
+
+html[data-theme] .download-missing-tag {
+  color: var(--danger);
+}
