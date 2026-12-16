@@ -43,7 +43,7 @@ function readLayout() {
     railId: document.querySelector('.account-rail')?.id,
     accountButtons: [...document.querySelectorAll('#workspace-accounts [data-action="select-account"]')].map(button => ({ id: button.dataset.id, selected: button.getAttribute('aria-pressed'), ...box(button) })),
     stats: box('#page-overview .stats-row'), sectionHeading: box('#page-overview .section-heading'), filters: box('#page-overview .filter-toolbar'),
-    prompt: box('#account-grid .no-results'), promptAdd: box('#account-grid .no-results [data-action="add"]'), firstRunSteps: box('#account-grid .first-run-steps'),
+    prompt: box('#account-grid .no-results'), promptAdd: box('#account-grid .no-results [data-action="add"]'),
     cards: [...document.querySelectorAll('#account-grid .account-card')].map(card => ({ ...box(card), id: card.dataset.accountId, nameFont: box(card.querySelector('.account-name'))?.fontSize, noteFont: box(card.querySelector('.card-note'))?.fontSize, openFont: box(card.querySelector('.open-account'))?.fontSize })),
     downloads: { panel: box('#desktop-downloads .empty-panel'), button: box('#desktop-downloads [data-action="go-workspace"]'), count: document.querySelector('#downloads-count')?.textContent, rows: document.querySelectorAll('#desktop-downloads .download-item').length },
     settingsCards: [...document.querySelectorAll('#page-settings .settings-card:not([hidden])')].map(card => ({ id: card.id, ...box(card), contents: [...card.querySelectorAll('.setting-row, .directory-path, button')].map(box) })),
@@ -237,14 +237,15 @@ exports.run = async function ({ app, window, controller, store, artifacts, ui, u
     if (window.isMaximized()) window.unmaximize();
     await resize(1440, 960);
     await navigate('overview');
+    await click('#desktop-start-guide [data-action="dismiss-start-guide"]');
+    await until(() => ui("return !document.getElementById('desktop-start-guide') && Boolean(document.querySelector('#account-grid .no-results'))"), 'dismissed first-use guide returns to the compact empty prompt');
     await until(() => ui("return document.getElementById('nav-count').textContent === '0' && Boolean(document.querySelector('#account-grid .no-results [data-action=add]:not(:disabled)'));"), 'empty native desktop overview');
     const empty = await measure();
     assert.equal(empty.desktop, true);
     assert.equal(empty.accountsEmpty, true);
     for (const [name, element] of [['stats', empty.stats], ['section heading', empty.sectionHeading], ['filter toolbar', empty.filters]]) assert.ok(element && !element.shown, `Empty overview still displays ${name}`);
-    assert.ok(empty.prompt?.shown && empty.prompt.height <= 300 && empty.prompt.y < 240, 'Empty overview creation prompt is not compact/near the top');
+    assert.ok(empty.prompt?.shown && empty.prompt.height <= 220 && empty.prompt.y < 240, 'Empty overview creation prompt is not compact/near the top');
     assert.ok(empty.promptAdd?.shown && /新建|创建/.test(empty.promptAdd.text), 'Empty overview has no visible create action');
-    assert.ok(empty.firstRunSteps?.shown && empty.firstRunSteps.text.includes('新建账号空间') && empty.firstRunSteps.text.includes('网页工作台') && empty.firstRunSteps.text.includes('网页中登录'), 'Empty overview should explain the first-run steps clearly');
     noOverflow(empty);
     report.measurements['overview-empty'] = empty;
     await screenshot('overviewEmpty', 'layout-overview-empty.png');

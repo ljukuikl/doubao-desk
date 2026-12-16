@@ -635,18 +635,6 @@ else {
       return controller.snapshot();
     });
     handle('remove-workspace-preset', value => { store.removeWorkspacePreset(value); controller.publish(); return controller.snapshot(); });
-    handle('create-automatic-backup', () => {
-      const backup = store.createAutomaticBackup(true);
-      if (!backup) throw new Error('自动备份未能创建，请检查本机数据目录。');
-      controller.publish();
-      return { backup, snapshot: controller.snapshot() };
-    });
-    handle('open-automatic-backups-directory', async () => {
-      fs.mkdirSync(store.automaticBackupsDirectory, { recursive: true });
-      const error = await shell.openPath(store.automaticBackupsDirectory);
-      if (error) throw new Error(error);
-      return store.automaticBackupsDirectory;
-    });
     handle('create-backup', async () => {
       controller.hideWorkspace();
       const choice = await dialog.showSaveDialog(mainWindow, { title: '备份本机设置', defaultPath: path.join(app.getPath('documents'), `DoubaoDesk-backup-${new Date().toISOString().slice(0, 10)}.json`), buttonLabel: '保存备份', filters: [{ name: 'Doubao Desk 备份', extensions: ['json'] }] });
@@ -692,6 +680,24 @@ else {
       const restored = store.restoreBackup(store.restoreUndoFile, preview.digest);
       fs.rmSync(store.restoreUndoFile, { force: true });
       return applyRestoredSettings(restored);
+    });
+    handle('create-automatic-backup', () => {
+      const backup = store.createAutomaticBackup({ force: true });
+      controller.publish();
+      return { backup, snapshot: controller.snapshot() };
+    });
+    handle('remove-automatic-backup', async id => {
+      if (typeof id !== 'string' || !/^auto-\d{8}T\d{9}Z-[a-f0-9]{12}$/.test(id)) throw new Error('自动备份标识无效。');
+      const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', title: '删除自动备份', message: '确定删除这份自动备份？', detail: '删除后无法从应用内恢复；其他备份和当前配置不受影响。', buttons: ['取消', '删除'], defaultId: 0, cancelId: 0, noLink: true });
+      if (confirmation.response !== 1) return { canceled: true };
+      store.removeAutomaticBackup(id);
+      controller.publish();
+      return controller.snapshot();
+    });
+    handle('open-automatic-backups-directory', async () => {
+      fs.mkdirSync(store.automaticBackupsDirectory, { recursive: true });
+      const error = await shell.openPath(store.automaticBackupsDirectory);
+      if (error) throw new Error(error);
     });
     handle('restore-automatic-backup', async id => {
       controller.hideWorkspace();

@@ -292,8 +292,9 @@ class DesktopStore {
       .filter(Boolean)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
-  createAutomaticBackup(force = false) {
-    if (!this.state.accounts.length && !force) return null;
+  createAutomaticBackup(options = {}) {
+    if (!this.state.accounts.length) return null;
+    const force = options.force === true;
     const currentDigest = this.automaticBackupDigest();
     const existing = this.listAutomaticBackups();
     if (!force && existing.length) {
@@ -301,14 +302,13 @@ class DesktopStore {
       if (this.automaticBackupDigest(newest.state, newest.preferences, newest.workspace) === currentDigest) return existing[0];
     }
     fs.mkdirSync(this.automaticBackupsDirectory, { recursive: true });
-    let createdAt = new Date();
+    let timestamp = new Date();
     let id;
     let file;
     do {
-      const timestamp = createdAt.toISOString().replace(/[-:]/g, '').replace('.', '');
-      id = `auto-${timestamp}-${currentDigest.slice(0, 12)}`;
+      id = `auto-${timestamp.toISOString().replace(/[-:]/g, '').replace('.', '')}-${currentDigest.slice(0, 12)}`;
       file = path.join(this.automaticBackupsDirectory, `${id}.json`);
-      createdAt = new Date(createdAt.getTime() + 1);
+      if (fs.existsSync(file)) timestamp = new Date(timestamp.getTime() + 1);
     } while (fs.existsSync(file));
     this.createBackup(file);
     const backups = this.listAutomaticBackups();
@@ -317,6 +317,13 @@ class DesktopStore {
       if (path.dirname(staleFile) === this.automaticBackupsDirectory) fs.rmSync(staleFile, { force: true });
     }
     return this.listAutomaticBackups().find(backup => backup.id === id) || null;
+  }
+  removeAutomaticBackup(id) {
+    if (typeof id !== 'string' || !/^auto-\d{8}T\d{9}Z-[a-f0-9]{12}$/.test(id)) throw new Error('自动备份标识无效。');
+    const file = path.join(this.automaticBackupsDirectory, `${id}.json`);
+    if (path.dirname(file) !== this.automaticBackupsDirectory || !fs.existsSync(file)) throw new Error('自动备份不存在或已过期。');
+    fs.rmSync(file);
+    return this.listAutomaticBackups();
   }
   commit(next) {
     const valid = sanitizeState(next);

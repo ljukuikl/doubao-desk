@@ -157,8 +157,9 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
   if (phase === 'seed') {
     assert.equal(store.state.accounts.length, 0);
     assert.equal(await ui("return document.getElementById('nav-count').textContent"), '0');
-    assert.ok(await ui("return Boolean(document.querySelector('#account-grid .first-run-prompt')?.textContent.includes('三步开始'))"), 'empty desktop overview should offer a first-run guide');
-    assert.ok(await ui("return document.querySelector('.first-run-steps')?.textContent.includes('在网页中登录')"), 'first-run guide should explain web sign-in happens inside the selected account workspace');
+    assert.equal(await ui("return Boolean(document.querySelector('#desktop-start-guide'))"), true, 'new profiles get the first-use walkthrough');
+    await ui("document.querySelector('[data-action=dismiss-start-guide]').click()");
+    assert.equal(await ui("return !document.getElementById('desktop-start-guide') && localStorage.getItem('doubao-desktop-guide-dismissed-v1') === '1'"), true, 'first-use walkthrough can be dismissed');
     await assertTheme('cream');
     passed('a fresh desktop profile defaults to cream with five named theme radios');
     passed('first desktop launch is empty, not six prototype accounts');
@@ -420,11 +421,16 @@ exports.run = async function ({ app, window, controller, store, HOME_URL }) {
     const beforeAutomaticRestore = { state: structuredClone(store.state), theme: store.theme, downloadsPath: store.downloadsPath, workspace: structuredClone(store.workspace) };
     assert.ok(await ui("return document.querySelectorAll('#automatic-backup-list .automatic-backup-row').length > 0"), 'settings must show automatic backup history');
     assert.ok(await ui("return document.querySelector('#automatic-backup-count').textContent.includes('/ 20')"));
-    assert.ok(await ui("return document.querySelector('.shortcut-list')?.textContent.includes('Ctrl') && document.querySelector('.shortcut-list')?.textContent.includes('快速切换') && document.querySelector('.shortcut-list')?.textContent.includes('Alt')"), 'settings should document available navigation and workspace shortcuts');
-    const automaticBeforeManual = store.listAutomaticBackups().length;
-    const manualSnapshot = await ui('return await window.doubaoDesktop.createAutomaticBackup()');
-    assert.ok(manualSnapshot.snapshot.app.automaticBackups.length >= automaticBeforeManual, 'manual backup returns a refreshed app snapshot');
-    await until(() => ui(`return document.querySelectorAll('#automatic-backup-list .automatic-backup-row').length === ${store.listAutomaticBackups().length}`), 'manual backup appears in history');
+    assert.ok(await ui("return Boolean(document.querySelector('[data-action=create-automatic-backup]') && document.querySelector('[data-action=open-automatic-backups-directory]'))"), 'manual snapshot and folder actions appear in settings');
+    assert.ok(await ui("return Boolean(document.querySelector('[data-action=shortcut-help]'))"), 'shortcut help is available from settings');
+    await ui("document.querySelector('[data-action=shortcut-help]').click()");
+    await until(() => ui("return document.getElementById('info-title').textContent === '快捷键速查'"), 'shortcut help dialog opens');
+    assert.ok(await ui("return document.getElementById('info-body').textContent.includes('Ctrl+K') && document.getElementById('info-body').textContent.includes('Ctrl+Tab')"));
+    await ui("document.querySelector('#info-dialog [data-action=close-dialog]').click()");
+    await until(() => ui("return !document.getElementById('info-dialog').open"), 'shortcut help dialog closes');
+    const manualPreviousNewest = store.listAutomaticBackups()[0]?.id;
+    await ui("document.querySelector('[data-action=create-automatic-backup]').click()");
+    await until(() => store.listAutomaticBackups()[0]?.id !== manualPreviousNewest, 'manual snapshot creates a fresh history entry within the retention limit');
     const warning = 'self-test: damaged config copy preserved';
     store.warnings.push(warning);
     controller.publish();

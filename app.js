@@ -540,6 +540,10 @@
         return `<button class="filter-tab ${name === group ? 'active' : ''}" data-action="filter" data-group="${esc(name)}" aria-pressed="${name === group}">${esc(name)}<span>${count}</span></button>`;
       }).join('');
     }
+    function shouldShowStartGuide() {
+      try { return localStorage.getItem('doubao-desktop-guide-dismissed-v1') !== '1'; }
+      catch { return true; }
+    }
     function renderDesktopCards() {
       const filtered = M.filterAccounts(accounts(), search, group, snapshot.state.sortOrder || 'pinned');
       $('account-grid').classList.toggle('list-view', useList);
@@ -552,7 +556,7 @@
       if (!ready) {
         $('account-grid').innerHTML = `<div class="no-results">${icon('layers')}<h3>${readError ? '暂时无法读取账号' : '正在读取本机账号'}</h3><p>${esc(readError || '仅加载桌面数据，不导入浏览器演示账号。')}</p>${readError ? '<button class="button button-secondary button-small" data-action="retry-state">重试读取</button>' : ''}</div>`;
       } else {
-        $('account-grid').innerHTML = filtered.length ? filtered.map(desktopCard).join('') : `<div class="no-results ${accounts().length ? '' : 'first-run-prompt'}">${icon(accounts().length ? 'search' : 'plus')}<h3>${accounts().length ? '没有找到匹配的账号' : '欢迎使用豆包工作台'}</h3>${accounts().length ? '<p>试试其他关键词，或切换账号分组。</p><button class="button button-secondary button-small" data-action="clear-filter">清除筛选</button>' : `<p>三步开始：新建独立空间 → 打开账号 → 在网页内登录。网页登录状态以网页显示为准。</p><div class="first-run-steps"><span><b>1</b>新建账号空间</span><span><b>2</b>打开网页工作台</span><span><b>3</b>在网页中登录</span></div><button class="button button-primary button-small" data-action="add">${icon('plus')}创建第一个账号</button>`}</div>`;
+        $('account-grid').innerHTML = filtered.length ? filtered.map(desktopCard).join('') : !accounts().length && shouldShowStartGuide() ? `<section class="desktop-start-guide" id="desktop-start-guide"><span class="eyebrow">QUICK START</span><h2>欢迎使用豆包工作台</h2><p>先创建独立的本机空间，再打开豆包网页登录。空间不等于豆包账号，登录状态以网页为准。</p><ol class="start-guide-steps"><li><strong>新建账号空间</strong><span>填写一个便于识别的名称。</span></li><li><strong>打开账号网页</strong><span>每个空间拥有独立的网页登录资料。</span></li><li><strong>在网页内登录</strong><span>页面加载完成不代表已登录。</span></li></ol><div class="directory-actions"><button class="button button-primary" data-action="add">新建账号空间</button><button class="button button-secondary" data-action="start-guide">查看详细说明</button><button class="button button-secondary button-small" data-action="dismiss-start-guide">以后再说</button></div></section>` : `<div class="no-results">${icon(accounts().length ? 'search' : 'plus')}<h3>${accounts().length ? '没有找到匹配的账号' : '新建第一个账号空间'}</h3><p>${accounts().length ? '试试其他关键词，或切换账号分组。' : '创建后在豆包网页中登录，账号资料保存在本机。'}</p><button class="button button-secondary button-small" data-action="${accounts().length ? 'clear-filter' : 'add'}">${accounts().length ? '清除筛选' : '新建账号'}</button></div>`;
       }
       ['grid', 'list'].forEach(view => {
         const button = document.querySelector(`[data-action="view-${view}"]`);
@@ -1188,15 +1192,6 @@
             $('workspace-preset-status').textContent = '已删除所选工作台预设。';
             break;
           }
-          case 'create-automatic-backup': {
-            const result = await call('createAutomaticBackup');
-            if (result?.snapshot) acceptSnapshot(result.snapshot);
-            notify('已立即创建一个自动备份版本。');
-            break;
-          }
-          case 'open-automatic-backups-directory':
-            await call('openAutomaticBackupsDirectory');
-            break;
           case 'create-backup': {
             const result = await withoutWorkspace(() => call('createBackup'));
             if (!result.canceled) notify(`本机设置备份已保存：${result.file}`);
@@ -1218,6 +1213,30 @@
             notify(`已撤销最近一次恢复，恢复 ${result.accounts} 个账号空间。`);
             break;
           }
+          case 'create-automatic-backup': {
+            const result = await call('createAutomaticBackup');
+            acceptSnapshot(result.snapshot);
+            notify(result.backup ? '当前配置已保存到备份历史。' : '请先创建账号空间，再备份当前配置。');
+            break;
+          }
+          case 'remove-automatic-backup': {
+            const result = await withoutWorkspace(() => call('removeAutomaticBackup', id));
+            if (!result.canceled) { acceptSnapshot(result); notify('已删除所选备份。'); }
+            break;
+          }
+          case 'open-automatic-backups-directory': await call('openAutomaticBackupsDirectory'); break;
+          case 'dismiss-start-guide':
+            try { localStorage.setItem('doubao-desktop-guide-dismissed-v1', '1'); } catch { /* Guide can still be dismissed for this session. */ }
+            renderDesktopCards();
+            break;
+          case 'start-guide':
+            await infoDialog('从第一个独立空间开始', '<ol class="start-guide-steps"><li><strong>新建账号空间</strong><p>填写名称、分组和备注；此操作不会注册豆包账号。</p></li><li><strong>打开网页工作台</strong><p>在账号卡片上点击“打开账号”，进入该空间的豆包网页。</p></li><li><strong>在网页内登录</strong><p>每个空间独立保存网页登录资料；页面已加载不代表已登录。</p></li></ol><p>之后可用 Ctrl+K 快速切换，或在偏好设置查看快捷键与备份历史。</p>');
+            break;
+          case 'shortcut-help':
+            await infoDialog('快捷键速查', '<p>在应用主窗口和内嵌网页中使用；弹窗打开时账号切换等操作暂不响应。</p><dl class="shortcut-help">' + [
+              ['Ctrl+K', '打开快速切换'], ['Ctrl+1–9', '按默认排序切换前 9 个账号'], ['Ctrl+Tab / Ctrl+Shift+Tab', '切换下一个 / 上一个账号'], ['Ctrl+B', '在工作台展开 / 收起账号列表'], ['F5', '重新加载当前账号网页'], ['Ctrl+R', '网页获得焦点时重新加载'], ['Alt+← / Alt+→', '当前账号网页后退 / 前进'], ['Ctrl++ / Ctrl+-', '当前账号网页放大 / 缩小（75%–150%）'], ['Ctrl+0', '重置当前账号网页缩放'], ['Esc', '关闭弹窗或菜单'],
+            ].map(([keys, description]) => `<div><dt><kbd>${keys}</kbd></dt><dd>${description}</dd></div>`).join('') + '</dl>');
+            break;
           case 'restore-automatic-backup': {
             const result = await withoutWorkspace(() => call('restoreAutomaticBackup', id));
             if (result.canceled) break;
@@ -1352,11 +1371,11 @@
     document.querySelector('#account-form [type="submit"]').textContent = '保存账号';
     document.querySelector('#info-dialog .eyebrow').textContent = 'DOUBAO DESK';
     document.querySelector('[data-action="density-comfortable"]').closest('.setting-row').querySelector('p').textContent = '舒适与紧凑两种排列，偏好保存在本机。';
-    $('storage-status').closest('.settings-card').innerHTML = `<div class="settings-card-heading"><span class="stat-icon blue">${icon('lock')}</span><div><h2>本机数据与工作台</h2><p>独立空间保存在本机，登录状态以网页为准。</p></div></div><div class="setting-row"><div><h3>账号与布局保存</h3><p>由桌面主进程持久化，不读取浏览器演示数据。</p></div><span class="subtle-badge" id="desktop-storage-status">正在读取</span></div><div class="setting-row"><div><h3>后台保活账号数</h3><p id="desktop-keepalive-usage">超出上限自动释放最早未使用的网页内存，保留登录态。</p></div><div class="keepalive-switch" role="group" aria-label="后台保活账号数"><button class="button button-small" data-action="set-max-views" data-limit="2">2</button><button class="button button-small" data-action="set-max-views" data-limit="3">3</button><button class="button button-small" data-action="set-max-views" data-limit="4">4</button><button class="button button-small" data-action="set-max-views" data-limit="6">6</button></div></div><div class="setting-row directory-setting"><div><h3>本地数据目录</h3><p class="directory-path" id="data-directory">尚未读取</p><p>包含账号配置和独立空间资料，请妥善保管。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div><div class="setting-row directory-setting"><div><h3>下载根目录</h3><p class="directory-path" id="downloads-directory">尚未读取</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="choose-download-directory">选择下载目录</button><button class="button button-secondary button-small" data-action="open-downloads-directory">打开下载目录</button></div></div><div class="setting-row shortcuts-row"><div><h3>快捷键</h3><p>无需离开网页工作台即可切换账号和控制页面。</p></div><div class="shortcut-list" aria-label="应用快捷键"><span><kbd>Ctrl</kbd> + <kbd>K</kbd><small>快速切换</small></span><span><kbd>Ctrl</kbd> + <kbd>1–9</kbd><small>直达账号</small></span><span><kbd>Ctrl</kbd> + <kbd>Tab</kbd><small>轮换账号</small></span><span><kbd>Ctrl</kbd> + <kbd>B</kbd><small>展开或收起账号栏</small></span><span><kbd>F5</kbd><small>刷新当前网页</small></span><span><kbd>Alt</kbd> + <kbd>← / →</kbd><small>网页后退 / 前进</small></span><span><kbd>Ctrl</kbd> + <kbd>+ / − / 0</kbd><small>缩放 / 重置</small></span></div></div>`;
+    $('storage-status').closest('.settings-card').innerHTML = `<div class="settings-card-heading"><span class="stat-icon blue">${icon('lock')}</span><div><h2>本机数据与工作台</h2><p>独立空间保存在本机，登录状态以网页为准。</p></div></div><div class="setting-row"><div><h3>账号与布局保存</h3><p>由桌面主进程持久化，不读取浏览器演示数据。</p></div><span class="subtle-badge" id="desktop-storage-status">正在读取</span></div><div class="setting-row"><div><h3>后台保活账号数</h3><p id="desktop-keepalive-usage">超出上限自动释放最早未使用的网页内存，保留登录态。</p></div><div class="keepalive-switch" role="group" aria-label="后台保活账号数"><button class="button button-small" data-action="set-max-views" data-limit="2">2</button><button class="button button-small" data-action="set-max-views" data-limit="3">3</button><button class="button button-small" data-action="set-max-views" data-limit="4">4</button><button class="button button-small" data-action="set-max-views" data-limit="6">6</button></div></div><div class="setting-row directory-setting"><div><h3>本地数据目录</h3><p class="directory-path" id="data-directory">尚未读取</p><p>包含账号配置和独立空间资料，请妥善保管。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div><div class="setting-row directory-setting"><div><h3>下载根目录</h3><p class="directory-path" id="downloads-directory">尚未读取</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="choose-download-directory">选择下载目录</button><button class="button button-secondary button-small" data-action="open-downloads-directory">打开下载目录</button></div></div>`;
     function renderDesktopDataTools() {
       const note = document.querySelector('.settings-note');
       if (!note || $('desktop-extra-settings')) return;
-      note.insertAdjacentHTML('beforebegin', `<div id="desktop-extra-settings"><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon blue">${icon('layers')}</span><div><h2>工作台预设</h2><p>保存主副屏账号与分屏比例，之后可快速恢复。</p></div></div><div class="setting-row"><label class="form-field preset-name-field">预设名称<input id="workspace-preset-name" maxlength="32" autocomplete="off" placeholder="例如：工作 / 日常"></label><button class="button button-secondary button-small" data-action="save-workspace-preset">保存当前布局</button></div><div class="setting-row"><label class="form-field preset-name-field">已保存预设<select id="workspace-preset-select"><option value="">选择一个预设</option></select></label><div class="directory-actions"><button class="button button-secondary button-small" data-action="apply-workspace-preset">应用</button><button class="button button-secondary button-small" data-action="remove-workspace-preset">删除</button></div></div><p class="settings-note-inline" id="workspace-preset-status" role="status" aria-live="polite"></p></div><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon sage">${icon('lock')}</span><div><h2>备份与恢复</h2><p>导出账号配置、主题、工作台布局和预设；不会包含 Cookie、网页登录态、下载记录或下载文件。</p></div></div><div class="setting-row"><div><h3>本机设置备份</h3><p>恢复前会自动保留当前配置；不会改动网页登录态、Cookie、下载记录或文件。</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="create-backup">导出备份</button><button class="button button-secondary button-small" data-action="restore-backup">恢复备份</button></div></div><div class="setting-row"><div><h3>撤销最近一次恢复</h3><p id="restore-undo-description">尚无可撤销的恢复操作。</p></div><button id="undo-restore-button" class="button button-secondary button-small" data-action="undo-restore" disabled>撤销恢复</button></div><div class="auto-backup-heading"><h3>自动备份历史</h3><span class="subtle-badge" id="automatic-backup-count">0 / 20</span></div><div class="auto-backup-actions"><button class="button button-secondary button-small" data-action="create-automatic-backup">立即备份</button><button class="button button-secondary button-small" data-action="open-automatic-backups-directory">打开备份文件夹</button></div><p class="auto-backup-note">更改账号资料、主题、下载目录或工作台设置前自动保存；最多保留 20 个版本，不含 Cookie、下载记录和文件。</p><div id="automatic-backup-list" class="automatic-backup-list" role="list" aria-label="自动备份历史"></div></div><div class="settings-card" id="data-health-card" hidden><div class="settings-card-heading"><span class="stat-icon sand">${icon('info')}</span><div><h2>数据文件自检</h2><p>启动时发现无法读取的配置文件时，会先保留原文件副本；可打开目录检查并恢复。</p></div></div><div id="data-health-messages" class="data-health-messages" role="status" aria-live="polite"></div><div class="setting-row"><div><h3>本机数据目录</h3><p>异常原文件以 <code>.invalid-时间戳.bak</code> 结尾保存。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div></div></div>`);
+      note.insertAdjacentHTML('beforebegin', `<div id="desktop-extra-settings"><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon blue">${icon('layers')}</span><div><h2>工作台预设</h2><p>保存主副屏账号与分屏比例，之后可快速恢复。</p></div></div><div class="setting-row"><label class="form-field preset-name-field">预设名称<input id="workspace-preset-name" maxlength="32" autocomplete="off" placeholder="例如：工作 / 日常"></label><button class="button button-secondary button-small" data-action="save-workspace-preset">保存当前布局</button></div><div class="setting-row"><label class="form-field preset-name-field">已保存预设<select id="workspace-preset-select"><option value="">选择一个预设</option></select></label><div class="directory-actions"><button class="button button-secondary button-small" data-action="apply-workspace-preset">应用</button><button class="button button-secondary button-small" data-action="remove-workspace-preset">删除</button></div></div><p class="settings-note-inline" id="workspace-preset-status" role="status" aria-live="polite"></p></div><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon sage">${icon('lock')}</span><div><h2>备份与恢复</h2><p>导出账号配置、主题、工作台布局和预设；不会包含 Cookie、网页登录态、下载记录或下载文件。</p></div></div><div class="setting-row"><div><h3>本机设置备份</h3><p>恢复前会自动保留当前配置；不会改动网页登录态、Cookie、下载记录或文件。</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="create-backup">导出备份</button><button class="button button-secondary button-small" data-action="restore-backup">恢复备份</button></div></div><div class="setting-row"><div><h3>撤销最近一次恢复</h3><p id="restore-undo-description">尚无可撤销的恢复操作。</p></div><button id="undo-restore-button" class="button button-secondary button-small" data-action="undo-restore" disabled>撤销恢复</button></div><div class="auto-backup-heading"><h3>自动备份历史</h3><span class="subtle-badge" id="automatic-backup-count">0 / 20</span></div><p class="auto-backup-note">更改账号资料、主题、下载目录或工作台设置前自动保存；最多保留 20 个版本，不含 Cookie、下载记录和文件。</p><div class="directory-actions auto-backup-actions"><button class="button button-secondary button-small" data-action="create-automatic-backup">立即备份</button><button class="button button-secondary button-small" data-action="open-automatic-backups-directory">打开备份目录</button></div><div id="automatic-backup-list" class="automatic-backup-list" role="list" aria-label="自动备份历史"></div><div class="setting-row"><div><h3>快捷键帮助</h3><p>查看账号切换、网页导航和缩放快捷键。</p></div><button class="button button-secondary button-small" data-action="shortcut-help">查看快捷键</button></div></div><div class="settings-card" id="data-health-card" hidden><div class="settings-card-heading"><span class="stat-icon sand">${icon('info')}</span><div><h2>数据文件自检</h2><p>启动时发现无法读取的配置文件时，会先保留原文件副本；可打开目录检查并恢复。</p></div></div><div id="data-health-messages" class="data-health-messages" role="status" aria-live="polite"></div><div class="setting-row"><div><h3>本机数据目录</h3><p>异常原文件以 <code>.invalid-时间戳.bak</code> 结尾保存。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div></div></div>`);
       const select = $('workspace-preset-select');
       select.addEventListener('change', () => {
         $('workspace-preset-status').textContent = '';
@@ -1380,7 +1399,6 @@
       const backups = snapshot.app?.automaticBackups || [];
       const limit = snapshot.app?.maxAutomaticBackups || 20;
       $('automatic-backup-count').textContent = `${backups.length} / ${limit}`;
-      document.querySelectorAll('[data-action="create-automatic-backup"], [data-action="open-automatic-backups-directory"]').forEach(button => { button.disabled = !ready; });
       const renderKey = JSON.stringify([ready, backups, limit]);
       if (container.dataset.renderKey === renderKey) return;
       container.dataset.renderKey = renderKey;
@@ -1388,7 +1406,7 @@
         const date = new Date(backup.createdAt);
         const label = Number.isNaN(date.getTime()) ? backup.createdAt : date.toLocaleString('zh-CN');
         const theme = T.getTheme(backup.theme).name;
-        return `<article class="automatic-backup-row" role="listitem"><div class="automatic-backup-copy"><strong>${esc(label)}</strong><small>${backup.accounts} 个账号 · ${esc(theme)} · ${backup.presets} 个预设</small></div><button class="button button-secondary button-small" data-action="restore-automatic-backup" data-id="${esc(backup.id)}" ${ready ? '' : 'disabled'}>恢复此版本</button></article>`;
+        return `<article class="automatic-backup-row" role="listitem"><div class="automatic-backup-copy"><strong>${esc(label)}</strong><small>${backup.accounts} 个账号 · ${esc(theme)} · ${backup.presets} 个预设 · ${Math.max(1, Math.round(backup.bytes / 1024))} KB</small></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="restore-automatic-backup" data-id="${esc(backup.id)}" ${ready ? '' : 'disabled'}>恢复此版本</button><button class="button button-secondary button-small" data-action="remove-automatic-backup" data-id="${esc(backup.id)}" ${ready ? '' : 'disabled'} aria-label="删除备份 ${esc(label)}">删除</button></div></article>`;
       }).join('') : '<p class="automatic-backup-empty">账号有变更后，会在这里留下可恢复的版本。</p>';
     }
     function renderWorkspacePresets() {

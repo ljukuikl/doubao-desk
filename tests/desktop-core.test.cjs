@@ -1102,17 +1102,18 @@ test('automatic backup history captures changed settings, skips volatile workspa
   assert.equal(store.readBackup(path.join(store.automaticBackupsDirectory, `${backups[0].id}.json`)).preferences.theme, 'cream');
   assert.equal(store.readBackup(path.join(store.automaticBackupsDirectory, `${backups[0].id}.json`)).state.accounts[0].name, '第二版账号');
 
-  const manual = store.createAutomaticBackup(true);
-  assert.ok(manual);
-  assert.equal(store.listAutomaticBackups().length, 3, 'manual backup creates a checkpoint even without a settings change');
-  assert.equal(store.readBackup(path.join(store.automaticBackupsDirectory, `${manual.id}.json`)).preferences.theme, 'sage');
-
   for (let index = 0; index < 23; index++) store.update({ id: account.id, name: `账号版本 ${index}` });
   backups = store.listAutomaticBackups();
   assert.equal(backups.length, store.maxAutomaticBackups);
   assert.equal(backups[0].accounts, 1);
   assert.equal(fs.readdirSync(store.automaticBackupsDirectory).length, store.maxAutomaticBackups);
   assert.ok(backups.every(item => /^auto-\d{8}T\d{9}Z-[a-f0-9]{12}$/.test(item.id)));
+
+  const manual = store.createAutomaticBackup({ force: true });
+  assert.ok(manual && store.listAutomaticBackups().some(item => item.id === manual.id), 'manual save creates a restorable current snapshot');
+  const remaining = store.removeAutomaticBackup(manual.id);
+  assert.equal(remaining.some(item => item.id === manual.id), false, 'deletion removes only the validated selected snapshot');
+  assert.throws(() => store.removeAutomaticBackup('../accounts-v2'), /标识无效/);
 });
 
 test('backup preview and restore validate payload, omit session/download data, and persist all selected settings', () => {

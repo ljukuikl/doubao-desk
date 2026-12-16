@@ -256,28 +256,20 @@ html[data-theme] body.studio-ui .filter-tab.active { box-shadow:none; }
 .automatic-backup-copy strong { overflow:hidden; color:var(--text); font-size:10px; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
 .automatic-backup-copy small,.automatic-backup-empty { margin:0; color:var(--muted); font-size:9px; }
 .automatic-backup-row .button { flex:none; }
-.auto-backup-actions { display:flex; flex-wrap:wrap; gap:7px; margin:8px 0 10px; }
-.first-run-prompt { max-width:760px; display:grid; grid-template-columns:22px minmax(0,1fr) auto; align-items:start; gap:7px 10px; padding:17px 18px; text-align:left; }
-.first-run-prompt>.icon { grid-row:1/4; color:var(--accent); }
-.first-run-prompt h3 { margin:0; color:var(--text); font-size:13px; font-weight:650; }
-.first-run-prompt p { grid-column:2/-1; margin:0; color:var(--muted); font-size:10px; line-height:1.55; }
-.first-run-steps { grid-column:2; display:flex; flex-wrap:wrap; gap:6px 14px; margin:2px 0 0; }
-.first-run-steps>span { display:inline-flex; align-items:center; gap:5px; color:var(--text-secondary); font-size:9px; }
-.first-run-steps b { display:grid; place-items:center; width:16px; height:16px; border-radius:50%; background:var(--accent-soft); color:var(--accent); font-size:9px; }
-.first-run-prompt>.button { grid-column:3; grid-row:2/4; align-self:center; white-space:nowrap; }
-.shortcuts-row { align-items:flex-start; flex-direction:column; }
-.shortcut-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 10px; width:100%; }
-.shortcut-list>span { display:flex; align-items:center; flex-wrap:wrap; gap:4px; min-width:0; }
-.shortcut-list kbd { padding:2px 5px; border:1px solid var(--studio-edge); border-radius:4px; background:var(--studio-subtle); color:var(--text-secondary); font-family:inherit; font-size:9px; line-height:1.4; }
-.shortcut-list small { margin-left:3px; color:var(--muted); font-size:9px; }
-@media(max-width:680px) {
-  .automatic-backup-row { align-items:flex-start; flex-direction:column; }
-  .first-run-prompt { grid-template-columns:18px minmax(0,1fr); padding:13px; }
-  .first-run-prompt>.icon { grid-row:1/4; }
-  .first-run-prompt p,.first-run-steps { grid-column:2; }
-  .first-run-prompt>.button { grid-column:2; grid-row:auto; justify-self:start; margin-top:3px; }
-  .shortcut-list { grid-template-columns:1fr; }
-}
+.auto-backup-actions { margin:8px 0; }
+.desktop-start-guide { width:min(680px,100%); margin:30px auto; padding:28px; border:1px solid var(--studio-edge); border-radius:var(--studio-radius); background:var(--studio-panel); box-shadow:var(--studio-lift); }
+.desktop-start-guide h2 { margin:5px 0 8px; font-size:22px; }
+.desktop-start-guide>p,.start-guide-steps span { color:var(--muted); }
+.desktop-start-guide .start-guide-steps { display:grid; gap:12px; margin:20px 0; padding-left:22px; }
+.start-guide-steps li { padding-left:3px; }
+.start-guide-steps li strong,.start-guide-steps li span { display:block; }
+.start-guide-steps li span { margin-top:3px; font-size:12px; }
+.shortcut-help { display:grid; gap:8px; }
+.shortcut-help>div { display:grid; grid-template-columns:minmax(145px,.8fr) minmax(180px,1.2fr); align-items:center; gap:12px; padding:7px 0; border-bottom:1px solid var(--studio-edge); }
+.shortcut-help dt,.shortcut-help dd { margin:0; }
+.shortcut-help dd { color:var(--muted); }
+.shortcut-help kbd { padding:3px 6px; border:1px solid var(--studio-edge); border-radius:5px; background:var(--studio-subtle); font:600 11px inherit; }
+@media(max-width:680px) { .automatic-backup-row { align-items:flex-start; flex-direction:column; } .desktop-start-guide { margin:12px auto; padding:18px; } .shortcut-help>div { grid-template-columns:1fr; gap:4px; } }
 .no-results { border-color:var(--studio-edge); border-radius:var(--studio-radius); background:var(--studio-panel); }
 .dialog { border-color:var(--studio-edge); border-radius:14px; background:var(--studio-panel); box-shadow:0 10px 28px #17212b12; }
 .form-field>input,.form-field>select,.form-field>textarea { border-color:var(--studio-edge); border-radius:7px; background:var(--studio-bg); color:var(--text); }
