@@ -70,10 +70,11 @@ class DeskController {
     });
   }
   snapshot() {
-    const downloads = this.store.downloads.map(item => ({
-      ...item,
-      fileExists: item.state === 'progressing' ? true : fs.existsSync(item.path),
-    }));
+    const downloads = this.store.downloads.map(item => {
+      let canResume = false;
+      try { canResume = item.state === 'interrupted' && Boolean(this.activeDownloads.get(item.id)?.canResume?.()); } catch { canResume = false; }
+      return { ...item, canResume, fileExists: item.state === 'progressing' ? true : fs.existsSync(item.path) };
+    });
     return {
       state: this.store.state,
       runtime: { ...this.runtime },
@@ -82,7 +83,7 @@ class DeskController {
         ...this.store.workspace,
         activeViewIds: [...this.entries.keys()],
       },
-      app: { version: app.getVersion(), dataPath: app.getPath('userData'), downloadsPath: this.store.downloadsPath, theme: this.store.theme, warnings: [...this.store.warnings] },
+      app: { version: app.getVersion(), dataPath: app.getPath('userData'), downloadsPath: this.store.downloadsPath, theme: this.store.theme, canUndoRestore: Boolean(this.store.restoreUndoFile && fs.existsSync(this.store.restoreUndoFile)), automaticBackups: this.store.listAutomaticBackups(), maxAutomaticBackups: this.store.maxAutomaticBackups, warnings: [...this.store.warnings] },
     };
   }
   publish() {
@@ -359,8 +360,46 @@ class DeskController {
   cancelDownload(id) {
     const valid = requireDownloadId(id);
     const item = this.activeDownloads.get(valid);
-    if (item && typeof item.cancel === 'function') item.cancel();
+    if (!item || item.getState?.() !== 'progressing') throw new Error('这个下载已结束或不存在。');
+    item.cancel();
     return this.snapshot();
+  }
+  async resumeDownload(id) {
+    const valid = requireDownloadId(id);
+    const item = this.activeDownloads.get(valid);
+    const record = this.store.downloads.find(download => download.id === valid);
+    if (!item || !record || record.state !== 'interrupted') throw new Error('这个下载无法续传，请回到原账号网页重新下载。');
+    if (!item.canResume()) throw new Error('服务器未提供续传所需的信息，请回到原账号网页重新下载。');
+    try { item.resume(); }
+    catch (error) { throw new Error(`继续下载失败：${error.message}`); }
+    this.publish();
+    return this.snapshot();
+  }
+  retryDownload(id) {
+    const valid = requireDownloadId(id);
+    const record = this.store.downloads.find(download => download.id === valid);
+    if (!record) throw new Error('下载记录不存在。');
+    const missingCompletedFile = record.state === 'completed' && !fs.existsSync(record.path);
+    if (!['interrupted', 'cancelled'].includes(record.state) && !missingCompletedFile) throw new Error('只有已取消、中断或文件缺失的下载可以回到网页重试。');
+    let account = this.store.state.accounts.find(item => item.id === record.accountId);
+    let removed = false;
+    if (!account) {
+      const previousAccountId = record.accountId;
+      const previousAccountName = record.accountName;
+      account = this.store.create({ name: previousAccountName || '已移除账号', group: '常用' });
+      record.accountId = account.id;
+      record.accountName = account.name;
+      removed = true;
+      try { this.store.saveDownloads(); }
+      catch (error) {
+        record.accountId = previousAccountId;
+        record.accountName = previousAccountName;
+        this.store.remove(account.id);
+        try { this.store.saveDownloads(); } catch (rollbackError) { console.error('Rollback retry download record:', rollbackError.message); }
+        throw error;
+      }
+    }
+    return { accountId: account.id, accountName: account.name, filename: record.filename, phase: this.runtime[account.id]?.phase || 'idle', createdAccount: removed };
   }
   async openDownload(id) {
     const valid = requireDownloadId(id);
@@ -371,15 +410,19 @@ class DeskController {
     if (error) throw new Error(error);
   }
   removeDownload(id) {
-    this.store.removeDownload(id);
+    const valid = requireDownloadId(id);
+    const item = this.activeDownloads.get(valid);
+    if (item?.getState?.() === 'progressing') throw new Error('请先取消正在进行的下载，再移除记录。');
+    this.store.removeDownload(valid);
     this.publish();
     return this.snapshot();
   }
   clearDownloads(scope = 'finished') {
     if (!['finished', 'missing'].includes(scope)) throw new Error('清理范围无效。');
-    const removed = this.store.clearDownloads(item => (
-      scope === 'missing' ? !fs.existsSync(item.path) : true
-    ));
+    const removed = this.store.clearDownloads(item => {
+      if (item.state === 'progressing' || this.activeDownloads.has(item.id)) return false;
+      return scope === 'missing' ? !fs.existsSync(item.path) : true;
+    });
     if (removed > 0) this.publish();
     return { removed, snapshot: this.snapshot() };
   }
@@ -439,7 +482,7 @@ class DeskController {
       target = uniqueDownloadPath(directory, item.getFilename(), this.reservedDownloads);
       this.reservedDownloads.add(target.toLocaleLowerCase());
       item.setSavePath(target);
-      record = { id: `dl-${crypto.randomUUID()}`, accountId: id, accountName: account.name, filename: path.basename(target), path: target, state: 'progressing', receivedBytes: 0, totalBytes: item.getTotalBytes(), startedAt: new Date().toISOString() };
+      record = { id: `dl-${crypto.randomUUID()}`, accountId: id, accountName: account.name, filename: path.basename(target), path: target, state: 'progressing', receivedBytes: 0, totalBytes: item.getTotalBytes(), startedAt: new Date().toISOString(), error: '', canResume: false };
       this.store.downloads = [record, ...previousDownloads].slice(0, 1000);
       this.store.saveDownloads();
       this.activeDownloads.set(record.id, item);
@@ -454,6 +497,14 @@ class DeskController {
       record.state = state === 'interrupted' ? 'interrupted' : 'progressing';
       record.receivedBytes = item.getReceivedBytes();
       record.totalBytes = item.getTotalBytes();
+      record.error = '';
+      if (state === 'interrupted') {
+        record.error = item.canResume() ? '连接中断；此下载可续传。' : '连接中断；服务器不支持续传，可返回网页重新下载。';
+        record.canResume = Boolean(item.canResume());
+      } else {
+        record.error = '';
+        record.canResume = false;
+      }
       if (!this.downloadTimer) this.downloadTimer = setTimeout(() => { this.downloadTimer = null; this.publish(); }, 250);
     });
     item.once('done', (_event, state) => {
@@ -461,6 +512,10 @@ class DeskController {
       record.state = ['completed', 'cancelled', 'interrupted'].includes(state) ? state : 'interrupted';
       record.receivedBytes = item.getReceivedBytes();
       record.totalBytes = item.getTotalBytes();
+      record.canResume = false;
+      record.error = record.state === 'completed' ? '' : record.state === 'cancelled'
+        ? '下载已取消；如仍需要该文件，可返回原账号网页重新下载。'
+        : '下载已中断且无法续传；请返回网页重新下载。';
       this.reservedDownloads.delete(record.path.toLocaleLowerCase());
       try { this.store.saveDownloads(); } catch (error) { console.error('Save download record:', error.message); }
       this.publish();
@@ -562,6 +617,7 @@ else {
     handle('set-split-config', value => { store.setSplitConfig(value); controller.publish(); return controller.snapshot(); });
     handle('swap-split-accounts', () => { store.swapSplitAccounts(); controller.publish(); return controller.snapshot(); });
     handle('set-density', value => { store.setDensity(value); controller.publish(); return controller.snapshot(); });
+    handle('set-sort-order', value => { store.setSortOrder(value); controller.publish(); return controller.snapshot(); });
     handle('set-theme', value => { store.setTheme(value); mainWindow.setBackgroundColor(getTheme(store.theme).bg); controller.publish(); return controller.snapshot(); });
     handle('show-workspace', value => controller.showWorkspace(value));
     handle('hide-workspace', () => controller.hideWorkspace());
@@ -579,6 +635,18 @@ else {
       return controller.snapshot();
     });
     handle('remove-workspace-preset', value => { store.removeWorkspacePreset(value); controller.publish(); return controller.snapshot(); });
+    handle('create-automatic-backup', () => {
+      const backup = store.createAutomaticBackup(true);
+      if (!backup) throw new Error('自动备份未能创建，请检查本机数据目录。');
+      controller.publish();
+      return { backup, snapshot: controller.snapshot() };
+    });
+    handle('open-automatic-backups-directory', async () => {
+      fs.mkdirSync(store.automaticBackupsDirectory, { recursive: true });
+      const error = await shell.openPath(store.automaticBackupsDirectory);
+      if (error) throw new Error(error);
+      return store.automaticBackupsDirectory;
+    });
     handle('create-backup', async () => {
       controller.hideWorkspace();
       const choice = await dialog.showSaveDialog(mainWindow, { title: '备份本机设置', defaultPath: path.join(app.getPath('documents'), `DoubaoDesk-backup-${new Date().toISOString().slice(0, 10)}.json`), buttonLabel: '保存备份', filters: [{ name: 'Doubao Desk 备份', extensions: ['json'] }] });
@@ -586,14 +654,7 @@ else {
       const result = store.createBackup(choice.filePath);
       return { ...result, snapshot: controller.snapshot() };
     });
-    handle('restore-backup', async () => {
-      controller.hideWorkspace();
-      const choice = await dialog.showOpenDialog(mainWindow, { title: '选择 Doubao Desk 备份', properties: ['openFile'], filters: [{ name: 'Doubao Desk 备份', extensions: ['json'] }] });
-      if (choice.canceled || !choice.filePaths[0]) return { canceled: true };
-      const preview = store.previewBackup(choice.filePaths[0]);
-      const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', title: '恢复本机设置', message: `将恢复 ${preview.accounts} 个账号配置与工作台设置。`, detail: `主题：${getTheme(preview.theme).name}\n下载目录：${preview.downloadsPath}\n现有账号、偏好和预设将被备份内容替换。网页登录态、Cookie、下载记录和下载文件不会导入。`, buttons: ['取消', '恢复'], defaultId: 0, cancelId: 0, noLink: true });
-      if (confirmation.response !== 1) return { canceled: true };
-      const restored = store.restoreBackup(choice.filePaths[0], preview.digest);
+    const applyRestoredSettings = restored => {
       const restoredAccountIds = new Set(store.state.accounts.map(account => account.id));
       const openAccountIds = new Set([...controller.entries.keys(), ...controller.popups.keys()]);
       controller.hibernated.clear();
@@ -607,6 +668,44 @@ else {
       mainWindow.setBackgroundColor(getTheme(store.theme).bg);
       controller.publish();
       return { ...restored, snapshot: controller.snapshot() };
+    };
+    handle('restore-backup', async () => {
+      controller.hideWorkspace();
+      const choice = await dialog.showOpenDialog(mainWindow, { title: '选择 Doubao Desk 备份', properties: ['openFile'], filters: [{ name: 'Doubao Desk 备份', extensions: ['json'] }] });
+      if (choice.canceled || !choice.filePaths[0]) return { canceled: true };
+      if (path.resolve(choice.filePaths[0]) === path.resolve(store.restoreUndoFile)) throw new Error('请选择导出的设置备份文件。');
+      const preview = store.previewBackup(choice.filePaths[0]);
+      const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', title: '恢复本机设置', message: `将恢复 ${preview.accounts} 个账号配置与工作台设置。`, detail: `主题：${getTheme(preview.theme).name}\n下载目录：${preview.downloadsPath}\n当前配置会自动保留，完成后可撤销。网页登录态、Cookie、下载记录和下载文件不会导入。`, buttons: ['取消', '恢复'], defaultId: 0, cancelId: 0, noLink: true });
+      if (confirmation.response !== 1) return { canceled: true };
+      store.createBackup(store.restoreUndoFile);
+      let restored;
+      try { restored = store.restoreBackup(choice.filePaths[0], preview.digest); }
+      catch (error) { controller.publish(); throw error; }
+      return applyRestoredSettings(restored);
+    });
+    handle('undo-restore', async () => {
+      controller.hideWorkspace();
+      if (!fs.existsSync(store.restoreUndoFile)) throw new Error('没有可撤销的恢复操作。');
+      const preview = store.previewBackup(store.restoreUndoFile);
+      const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', title: '撤销最近一次恢复', message: `将恢复到 ${preview.accounts} 个账号空间的先前配置。`, detail: `主题：${getTheme(preview.theme).name}\n下载目录：${preview.downloadsPath}\n当前账号配置、偏好和工作台预设将被替换；网页登录态和下载记录不变。`, buttons: ['取消', '撤销恢复'], defaultId: 0, cancelId: 0, noLink: true });
+      if (confirmation.response !== 1) return { canceled: true };
+      const restored = store.restoreBackup(store.restoreUndoFile, preview.digest);
+      fs.rmSync(store.restoreUndoFile, { force: true });
+      return applyRestoredSettings(restored);
+    });
+    handle('restore-automatic-backup', async id => {
+      controller.hideWorkspace();
+      if (typeof id !== 'string' || !/^auto-\d{8}T\d{9}Z-[a-f0-9]{12}$/.test(id)) throw new Error('自动备份标识无效。');
+      const file = path.join(store.automaticBackupsDirectory, `${id}.json`);
+      if (path.dirname(file) !== store.automaticBackupsDirectory || !fs.existsSync(file)) throw new Error('自动备份不存在或已过期。');
+      const preview = store.previewBackup(file);
+      const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', title: '恢复自动备份', message: `将恢复 ${preview.accounts} 个账号空间的配置。`, detail: `主题：${getTheme(preview.theme).name}\n下载目录：${preview.downloadsPath}\n恢复前会保留当前配置，仍可再次撤销。网页登录态、Cookie、下载记录和下载文件不会改变。`, buttons: ['取消', '恢复此版本'], defaultId: 0, cancelId: 0, noLink: true });
+      if (confirmation.response !== 1) return { canceled: true };
+      store.createBackup(store.restoreUndoFile);
+      let restored;
+      try { restored = store.restoreBackup(file, preview.digest); }
+      catch (error) { controller.publish(); throw error; }
+      return applyRestoredSettings(restored);
     });
     handle('copy-text', value => {
       const text = typeof value === 'string' ? value : '';
@@ -620,6 +719,8 @@ else {
     handle('open-data-directory', async () => { const error = await shell.openPath(app.getPath('userData')); if (error) throw new Error(error); });
     handle('reveal-download', id => { const record = store.downloads.find(d => d.id === id); if (!record) throw new Error('下载记录不存在。'); if (!fs.existsSync(record.path)) throw new Error('文件已被移动或删除。'); shell.showItemInFolder(record.path); });
     handle('open-download', id => controller.openDownload(id));
+    handle('retry-download', id => controller.retryDownload(id));
+    handle('resume-download', id => controller.resumeDownload(id));
     handle('cancel-download', id => controller.cancelDownload(id));
     handle('remove-download', id => controller.removeDownload(id));
     handle('clear-downloads', scope => controller.clearDownloads(scope));

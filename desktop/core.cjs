@@ -231,12 +231,15 @@ class DesktopStore {
     this.downloadsFile = path.join(directory, 'downloads-v1.json');
     this.preferencesFile = path.join(directory, 'preferences-v1.json');
     this.workspaceFile = path.join(directory, 'workspace-v1.json');
+    this.restoreUndoFile = path.join(directory, '.restore-undo.json');
+    this.automaticBackupsDirectory = path.join(directory, 'automatic-backups');
+    this.maxAutomaticBackups = 20;
     this.warnings = [];
     fs.mkdirSync(directory, { recursive: true });
     this.state = this.read(this.accountsFile, sanitizeState, emptyState());
     this.downloads = this.read(this.downloadsFile, data => {
       if (!Array.isArray(data)) throw new Error('下载记录格式无效。');
-      return data.slice(0, 1000).filter(d => d && DOWNLOAD_ID.test(d.id) && ACCOUNT_ID.test(d.accountId) && typeof d.path === 'string' && path.isAbsolute(d.path) && typeof d.filename === 'string').map(d => ({ id: d.id, accountId: d.accountId, accountName: String(d.accountName || '').slice(0, 24), filename: safeFilename(d.filename), path: d.path, state: d.state === 'progressing' ? 'interrupted' : (['completed', 'cancelled', 'interrupted'].includes(d.state) ? d.state : 'interrupted'), receivedBytes: Math.max(0, Number(d.receivedBytes) || 0), totalBytes: Math.max(0, Number(d.totalBytes) || 0), startedAt: typeof d.startedAt === 'string' ? d.startedAt : '' }));
+      return data.slice(0, 1000).filter(d => d && DOWNLOAD_ID.test(d.id) && ACCOUNT_ID.test(d.accountId) && typeof d.path === 'string' && path.isAbsolute(d.path) && typeof d.filename === 'string').map(d => ({ id: d.id, accountId: d.accountId, accountName: String(d.accountName || '').slice(0, 24), filename: safeFilename(d.filename), path: d.path, state: d.state === 'progressing' ? 'interrupted' : (['completed', 'cancelled', 'interrupted'].includes(d.state) ? d.state : 'interrupted'), receivedBytes: Math.max(0, Number(d.receivedBytes) || 0), totalBytes: Math.max(0, Number(d.totalBytes) || 0), startedAt: typeof d.startedAt === 'string' ? d.startedAt : '', error: d.state === 'progressing' ? '应用关闭时下载尚未完成；请回到原账号网页重新下载。' : (d.state === 'interrupted' && d.canResume ? '应用重启后续传信息已失效；请回到原账号网页重新下载。' : typeof d.error === 'string' ? d.error.slice(0, 240) : ''), canResume: false }));
     }, []);
     const preferences = this.read(this.preferencesFile, data => {
       if (!data || typeof data.downloadsPath !== 'string' || !path.isAbsolute(data.downloadsPath)) throw new Error('下载路径无效。');
@@ -268,9 +271,64 @@ class DesktopStore {
     }
     return next;
   }
-  commit(next) { const valid = sanitizeState(next); atomicWrite(this.accountsFile, valid); this.state = valid; return this.state; }
+  automaticBackupDigest(state = this.state, preferences = { downloadsPath: this.downloadsPath, theme: this.theme }, workspace = this.workspace) {
+    const stableWorkspace = { ...workspace, lastUsedAt: {}, windowBounds: null };
+    return crypto.createHash('sha256').update(JSON.stringify({ state, preferences, workspace: stableWorkspace })).digest('hex');
+  }
+  listAutomaticBackups() {
+    if (!fs.existsSync(this.automaticBackupsDirectory)) return [];
+    return fs.readdirSync(this.automaticBackupsDirectory, { withFileTypes: true })
+      .filter(entry => entry.isFile() && /^auto-\d{8}T\d{9}Z-[a-f0-9]{12}\.json$/.test(entry.name))
+      .map(entry => {
+        try {
+          const file = path.join(this.automaticBackupsDirectory, entry.name);
+          const preview = this.previewBackup(file);
+          const stat = fs.statSync(file);
+          const timestamp = entry.name.slice(5, 24);
+          const createdAt = `${timestamp.slice(0, 4)}-${timestamp.slice(4, 6)}-${timestamp.slice(6, 8)}T${timestamp.slice(9, 11)}:${timestamp.slice(11, 13)}:${timestamp.slice(13, 15)}.${timestamp.slice(15, 18)}Z`;
+          return { id: entry.name.slice(0, -5), createdAt, accounts: preview.accounts, theme: preview.theme, presets: preview.presets, bytes: stat.size };
+        } catch { return null; }
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  createAutomaticBackup(force = false) {
+    if (!this.state.accounts.length && !force) return null;
+    const currentDigest = this.automaticBackupDigest();
+    const existing = this.listAutomaticBackups();
+    if (!force && existing.length) {
+      const newest = this.readBackup(path.join(this.automaticBackupsDirectory, `${existing[0].id}.json`));
+      if (this.automaticBackupDigest(newest.state, newest.preferences, newest.workspace) === currentDigest) return existing[0];
+    }
+    fs.mkdirSync(this.automaticBackupsDirectory, { recursive: true });
+    let createdAt = new Date();
+    let id;
+    let file;
+    do {
+      const timestamp = createdAt.toISOString().replace(/[-:]/g, '').replace('.', '');
+      id = `auto-${timestamp}-${currentDigest.slice(0, 12)}`;
+      file = path.join(this.automaticBackupsDirectory, `${id}.json`);
+      createdAt = new Date(createdAt.getTime() + 1);
+    } while (fs.existsSync(file));
+    this.createBackup(file);
+    const backups = this.listAutomaticBackups();
+    for (const stale of backups.slice(this.maxAutomaticBackups)) {
+      const staleFile = path.join(this.automaticBackupsDirectory, `${stale.id}.json`);
+      if (path.dirname(staleFile) === this.automaticBackupsDirectory) fs.rmSync(staleFile, { force: true });
+    }
+    return this.listAutomaticBackups().find(backup => backup.id === id) || null;
+  }
+  commit(next) {
+    const valid = sanitizeState(next);
+    if (JSON.stringify(valid) !== JSON.stringify(this.state)) this.createAutomaticBackup();
+    atomicWrite(this.accountsFile, valid);
+    this.state = valid;
+    return this.state;
+  }
   commitWorkspace(next) {
     const valid = this.reconcileWorkspace(next);
+    if (this.automaticBackupDigest(this.state, { downloadsPath: this.downloadsPath, theme: this.theme }, valid)
+      !== this.automaticBackupDigest(this.state, { downloadsPath: this.downloadsPath, theme: this.theme }, this.workspace)) this.createAutomaticBackup();
     atomicWrite(this.workspaceFile, valid);
     this.workspace = valid;
     return this.workspace;
@@ -536,14 +594,25 @@ class DesktopStore {
     return this.commitWorkspace({ ...this.workspace, accountSettings: nextSettings });
   }
   setDensity(density) { if (!['compact', 'comfortable'].includes(density)) throw new Error('布局密度无效。'); this.commit({ ...this.state, density }); }
-  setTheme(theme) { if (!isThemeId(theme)) throw new Error('主题无效，请选择列表中的主题。'); atomicWrite(this.preferencesFile, { downloadsPath: this.downloadsPath, theme }); this.theme = theme; }
-  setDownloadDirectory(directory) { if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error('下载目录必须是绝对路径。'); fs.mkdirSync(directory, { recursive: true }); atomicWrite(this.preferencesFile, { downloadsPath: directory, theme: this.theme }); this.downloadsPath = directory; }
+  setTheme(theme) {
+    if (!isThemeId(theme)) throw new Error('主题无效，请选择列表中的主题。');
+    if (theme !== this.theme) this.createAutomaticBackup();
+    atomicWrite(this.preferencesFile, { downloadsPath: this.downloadsPath, theme });
+    this.theme = theme;
+  }
+  setDownloadDirectory(directory) {
+    if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error('下载目录必须是绝对路径。');
+    if (directory !== this.downloadsPath) this.createAutomaticBackup();
+    fs.mkdirSync(directory, { recursive: true });
+    atomicWrite(this.preferencesFile, { downloadsPath: directory, theme: this.theme });
+    this.downloadsPath = directory;
+  }
   saveDownloads() { atomicWrite(this.downloadsFile, this.downloads.slice(0, 1000)); }
   removeDownload(id) {
     const valid = requireDownloadId(id);
     const index = this.downloads.findIndex(item => item.id === valid);
     if (index === -1) throw new Error('下载记录不存在。');
-    if (this.downloads[index].state === 'progressing') throw new Error('请先取消正在进行的下载，再移除记录。');
+    if (this.downloads[index].state === 'progressing' || this.downloads[index].canResume === true) throw new Error('请先结束正在进行或可续传的下载，再移除记录。');
     const previous = this.downloads;
     this.downloads = previous.filter(item => item.id !== valid);
     try { this.saveDownloads(); } catch (error) { this.downloads = previous; throw error; }
@@ -551,7 +620,7 @@ class DesktopStore {
   }
   clearDownloads(predicate) {
     const previous = this.downloads;
-    const next = previous.filter(item => item.state === 'progressing' || !predicate(item));
+    const next = previous.filter(item => item.state === 'progressing' || item.canResume === true || !predicate(item));
     const removed = previous.length - next.length;
     if (removed === 0) return 0;
     this.downloads = next;

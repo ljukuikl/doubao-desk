@@ -17,9 +17,26 @@ const phases = layoutOnly ? ['layout'] : ['seed', 'restore', 'layout', 'live'];
 const temporary = await mkdtemp(path.join(tmpdir(), 'doubao-desktop-check-'));
 await mkdir(artifacts, { recursive: true });
 const fixture = http.createServer((request, response) => {
-  if (request.url === '/download') { response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="probe.txt"' }); response.end('doubao-desk-download-probe'); return; }
+  if (request.url === '/download') { response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="probe.txt"', 'Content-Length': '26' }); response.end('doubao-desk-download-probe'); return; }
+  if (request.url.startsWith('/download-slow')) {
+    const offset = request.headers.range ? Number(request.headers.range.replace(/\D/g, '')) || 0 : 0;
+    const headers = { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="slow-probe.txt"', 'Content-Length': String(65536 - offset), 'ETag': '"download-fixture-v1"', 'Last-Modified': new Date(0).toUTCString(), 'Accept-Ranges': 'bytes' };
+    if (offset) headers['Content-Range'] = `bytes ${offset}-${65535}/65536`;
+    response.writeHead(offset ? 206 : 200, headers);
+    let sent = offset;
+    const timer = setInterval(() => {
+      if (response.destroyed) { clearInterval(timer); return; }
+      if (sent >= 65536) { clearInterval(timer); response.end(); return; }
+      const count = Math.min(4096, 65536 - sent);
+      sent += count;
+      response.write(Buffer.alloc(count, 65));
+    }, 25);
+    request.on('close', () => clearInterval(timer));
+    response.on('close', () => clearInterval(timer));
+    return;
+  }
   response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  response.end('<!doctype html><html><head><title>Session isolation test fixture</title></head><body><h1>Electron session verification fixture</h1><p>This is a test page, not the Doubao website.</p><input type="file" id="upload"><a href="/download">Download test file</a></body></html>');
+  response.end('<!doctype html><html><head><title>Session isolation test fixture</title></head><body><h1>Electron session verification fixture</h1><p>This is a test page, not the Doubao website.</p><input type="file" id="upload"><a href="/download">Download test file</a><a href="/download-slow">Download slow fixture</a></body></html>');
 });
 await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${fixture.address().port}/`;

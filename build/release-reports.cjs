@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const SCHEMA = 1;
 const MINIMUM_CHECKS = Object.freeze({ browser: 31, seed: 20, restore: 6, layout: 12, live: 1 });
 const THEMES = ['cream', 'graphite', 'blue', 'sage', 'violet'];
-const ROOT_INPUTS = ['package.json', 'package-lock.json', 'index.html', 'app.js', 'model.js', 'themes.js', 'themes.css', 'styles.css', 'motion.js', 'motion.css', 'preview.mjs'];
+const ROOT_INPUTS = ['package.json', 'package-lock.json', 'index.html', 'app.js', 'model.js', 'themes.js', 'themes.css', 'styles.css', 'redesign.css', 'motion.js', 'motion.css', 'preview.mjs'];
 
 function sourceDigest(root) {
   const files = [...ROOT_INPUTS];

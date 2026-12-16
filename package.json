@@ -1,6 +1,6 @@
 {
   "name": "doubao-desk",
-  "version": "0.3.1",
+  "version": "0.3.3",
   "private": true,
   "description": "多主题豆包多账号桌面工作台",
   "author": "Doubao Desk Project",
@@ -53,6 +53,7 @@
       "themes.css",
       "themes.js",
       "motion.css",
+      "redesign.css",
       "motion.js",
       "app.js",
       "model.js",

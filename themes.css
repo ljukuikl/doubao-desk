@@ -338,6 +338,7 @@ html[data-theme] .button-primary {
   color: var(--on-accent);
   box-shadow: var(--shadow-button);
 }
+html[data-theme="graphite"] .studio-ui .button-primary { --shadow-button:0 3px 7px #00000026; box-shadow:none; }
 
 html[data-theme] .button-primary:hover {
   background: var(--accent-hover);
@@ -386,6 +387,7 @@ html[data-theme] .density-switch .button.selected {
   color: var(--accent);
   box-shadow: var(--shadow-control);
 }
+html[data-theme] body.studio-ui .view-switch .selected { box-shadow:none; }
 
 html[data-theme] .filter-tab:hover {
   background: var(--hover);
@@ -397,6 +399,7 @@ html[data-theme] .filter-tab.active {
   color: var(--accent);
   box-shadow: var(--shadow-control);
 }
+html[data-theme] body.studio-ui .filter-tab.active { box-shadow:none; }
 
 html[data-theme] .search-field {
   background: var(--surface);

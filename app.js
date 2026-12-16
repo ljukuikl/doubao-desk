@@ -52,7 +52,7 @@
     });
   }
   renderTheme(currentTheme);
-  function createQuickSwitcher({ getAccounts, getSelectedId, getPhaseLabel, openDialog, closeDialog, onSelectAccount, onNavigate, onAddAccount }) {
+  function createQuickSwitcher({ getAccounts, getSelectedId, getPhaseLabel, openDialog, closeDialog, onSelectAccount, onNavigate, onAddAccount, extraPages = [] }) {
     const dialog = $('quick-switcher');
     const input = $('quick-switch-input');
     const list = $('quick-switch-list');
@@ -60,6 +60,7 @@
     let items = [];
     const navEntries = [
       { id: 'overview', label: '账号总览', hint: '管理全部账号空间', icon: 'grid' },
+      ...extraPages,
       { id: 'workspace', label: '网页工作台', hint: '进入当前账号网页', icon: 'chat' },
       { id: 'downloads', label: '下载中心', hint: '查看按账号归档的文件', icon: 'download' },
       { id: 'settings', label: '偏好设置', hint: '主题外观与本机目录', icon: 'settings' },
@@ -159,6 +160,7 @@
   }
   // Desktop data belongs to the main process. Never read or migrate demo storage here.
   if (window.doubaoDesktop) { startDesktop(window.doubaoDesktop); return; }
+  document.body.classList.add('studio-ui');
   bindThemePicker(id => { localStorage.setItem(T.STORAGE_KEY, id); });
   let storageAvailable = true;
   let raw = null;
@@ -166,7 +168,7 @@
   let state = M.loadState(raw);
   let activeGroup = '全部';
   let query = '';
-  let listView = false;
+  let listView = true;
   let toastTimer;
   let confirmation = null;
   const pageNames = { overview: '账号总览', workspace: '网页工作台', downloads: '下载中心', settings: '偏好设置' };
@@ -194,7 +196,9 @@
     }).join('');
   }
   function renderCards() {
-    const accounts = M.filterAccounts(state.accounts, query, activeGroup);
+    const accounts = M.filterAccounts(state.accounts, query, activeGroup, state.sortOrder);
+    $('page-overview').dataset.sortOrder = state.sortOrder;
+    if ($('account-sort-order')) $('account-sort-order').value = state.sortOrder;
     $('account-grid').classList.toggle('list-view', listView);
     $('account-grid').classList.toggle('compact', state.density === 'compact');
     $('result-count').textContent = accounts.length;
@@ -304,6 +308,11 @@
     }
   });
   $('account-search').addEventListener('input', event => { query = event.target.value; renderCards(); });
+  $('account-sort-order').addEventListener('change', event => {
+    if (!['pinned', 'recent', 'name', 'group'].includes(event.target.value)) return;
+    state = { ...state, sortOrder: event.target.value };
+    save(); renderCards();
+  });
   $('account-form').addEventListener('submit', event => {
     event.preventDefault();
     if ($('account-dialog').classList.contains('is-closing')) return;
@@ -328,20 +337,21 @@
     motion.closeDialog(dialog);
   }));
   window.addEventListener('hashchange', navigate);
+  // The shell is restyled before the first populated frame is painted.
   render(); navigate();
 
   function startDesktop(bridge) {
-    const pages = { overview: '账号总览', workspace: '网页工作台', downloads: '下载中心', settings: '偏好设置' };
+    const pages = { overview: '账号总览', health: '空间状态', workspace: '网页工作台', downloads: '下载中心', settings: '偏好设置' };
     const phaseLabels = { idle: '尚未打开', loading: '页面加载中', loaded: '页面已加载', error: '加载失败' };
     const emptyWorkspace = () => ({ version: 1, splitEnabled: false, secondaryAccountId: null, splitRatio: 0.5, maxActiveViews: 3, windowBounds: null, accountSettings: {}, presets: [], activeViewIds: [] });
-    let snapshot = { state: { version: 2, accounts: [], selectedAccountId: null, density: 'comfortable' }, runtime: {}, downloads: [], workspace: emptyWorkspace(), app: {} };
+    let snapshot = { state: { version: 2, accounts: [], selectedAccountId: null, density: 'comfortable', sortOrder: 'pinned' }, runtime: {}, downloads: [], workspace: emptyWorkspace(), app: {} };
     let ready = false;
     let readError = '';
     let fetching = false;
     let revision = 0;
     let group = '全部';
     let search = '';
-    let useList = false;
+    let useList = true;
     let notificationTimer;
     let confirmAction = null;
     let saving = false;
@@ -366,7 +376,9 @@
     let draggingSplit = false;
     let draftSplitRatio = null;
     let downloadAccountFilter = 'all';
+    let downloadStateFilter = 'all';
     let downloadSearch = '';
+    let pendingDownloads = new Set();
     let unsubscribeShortcut = null;
     const pending = new Set();
     const canvas = $('primary-web-canvas') || document.querySelector('.web-canvas');
@@ -529,14 +541,18 @@
       }).join('');
     }
     function renderDesktopCards() {
-      const filtered = M.filterAccounts(accounts(), search, group);
+      const filtered = M.filterAccounts(accounts(), search, group, snapshot.state.sortOrder || 'pinned');
       $('account-grid').classList.toggle('list-view', useList);
       $('account-grid').classList.toggle('compact', snapshot.state.density === 'compact');
+      $('page-overview').dataset.sortOrder = snapshot.state.sortOrder || 'pinned';
+      const sortSelect = $('account-sort-order');
+      if (sortSelect && sortSelect.value !== (snapshot.state.sortOrder || 'pinned')) sortSelect.value = snapshot.state.sortOrder || 'pinned';
+      if (sortSelect) sortSelect.disabled = !ready;
       $('result-count').textContent = filtered.length;
       if (!ready) {
         $('account-grid').innerHTML = `<div class="no-results">${icon('layers')}<h3>${readError ? '暂时无法读取账号' : '正在读取本机账号'}</h3><p>${esc(readError || '仅加载桌面数据，不导入浏览器演示账号。')}</p>${readError ? '<button class="button button-secondary button-small" data-action="retry-state">重试读取</button>' : ''}</div>`;
       } else {
-        $('account-grid').innerHTML = filtered.length ? filtered.map(desktopCard).join('') : `<div class="no-results">${icon(accounts().length ? 'search' : 'plus')}<h3>${accounts().length ? '没有找到匹配的账号' : '新建第一个账号空间'}</h3><p>${accounts().length ? '试试其他关键词，或切换账号分组。' : '创建后在豆包网页中登录，账号资料保存在本机。'}</p><button class="button button-secondary button-small" data-action="${accounts().length ? 'clear-filter' : 'add'}">${accounts().length ? '清除筛选' : '新建账号'}</button></div>`;
+        $('account-grid').innerHTML = filtered.length ? filtered.map(desktopCard).join('') : `<div class="no-results ${accounts().length ? '' : 'first-run-prompt'}">${icon(accounts().length ? 'search' : 'plus')}<h3>${accounts().length ? '没有找到匹配的账号' : '欢迎使用豆包工作台'}</h3>${accounts().length ? '<p>试试其他关键词，或切换账号分组。</p><button class="button button-secondary button-small" data-action="clear-filter">清除筛选</button>' : `<p>三步开始：新建独立空间 → 打开账号 → 在网页内登录。网页登录状态以网页显示为准。</p><div class="first-run-steps"><span><b>1</b>新建账号空间</span><span><b>2</b>打开网页工作台</span><span><b>3</b>在网页中登录</span></div><button class="button button-primary button-small" data-action="add">${icon('plus')}创建第一个账号</button>`}</div>`;
       }
       ['grid', 'list'].forEach(view => {
         const button = document.querySelector(`[data-action="view-${view}"]`);
@@ -651,12 +667,13 @@
       $('downloads-count').textContent = `${downloads.length} 个真实下载`;
       if (!downloads.length) {
         downloadAccountFilter = 'all';
+        downloadStateFilter = 'all';
         downloadSearch = '';
         container.innerHTML = `<div class="empty-panel"><span class="empty-illustration">${icon('download')}</span><div class="empty-copy"><h2>${ready ? '还没有下载记录' : readError ? '暂时无法读取下载记录' : '正在读取下载记录'}</h2><p>${ready ? '从豆包网页下载的文件会自动按账号归档。' : esc(readError || '正在读取本机记录。')}</p></div><button class="button button-secondary" data-action="${readError && !ready ? 'retry-state' : 'go-workspace'}">${readError && !ready ? '重试读取' : '打开网页工作台'}${icon('arrow')}</button></div>`;
         return;
       }
       if (!$('download-list-body')) {
-        container.innerHTML = `<div class="download-toolbar"><div id="download-filters" class="filter-tabs" role="group" aria-label="按账号筛选下载"></div><div class="download-toolbar-right"><label class="search-field">${icon('search')}<input id="download-search" type="search" autocomplete="off" maxlength="100" placeholder="搜索文件名或账号" aria-label="搜索文件名或账号"></label><div id="download-clear-actions" class="download-item-actions"></div></div></div><div id="download-list-body"></div>`;
+        container.innerHTML = `<div class="download-toolbar"><div class="download-filters-stack"><div id="download-state-filters" class="filter-tabs" role="group" aria-label="按下载状态筛选"></div><div id="download-filters" class="filter-tabs" role="group" aria-label="按账号筛选下载"></div></div><div class="download-toolbar-right"><label class="search-field">${icon('search')}<input id="download-search" type="search" autocomplete="off" maxlength="100" placeholder="搜索文件名或账号" aria-label="搜索文件名或账号"></label><div id="download-clear-actions" class="download-item-actions"></div></div></div><div id="download-list-body"></div>`;
         $('download-search').addEventListener('input', event => { downloadSearch = event.target.value; renderDownloads(); });
       }
       const searchInput = $('download-search');
@@ -668,18 +685,33 @@
         else accountBuckets.set(item.accountId, { id: item.accountId, name: item.accountName || '已移除的账号', count: 1 });
       }
       if (downloadAccountFilter !== 'all' && !accountBuckets.has(downloadAccountFilter)) downloadAccountFilter = 'all';
+      const accountIds = new Set(accounts().map(account => account.id));
+      const needsAttention = item => ['interrupted', 'cancelled'].includes(item.state) || (item.state === 'completed' && item.fileExists === false);
+      const stateCounts = {
+        all: downloads.length,
+        needs: downloads.filter(item => (needsAttention(item) || (item.state === 'completed' && item.fileExists === false)) && accountIds.has(item.accountId)).length,
+        progressing: downloads.filter(item => item.state === 'progressing').length,
+        completed: downloads.filter(item => item.state === 'completed' && item.fileExists !== false).length,
+      };
+      if (!Object.hasOwn(stateCounts, downloadStateFilter)) downloadStateFilter = 'all';
+      $('download-state-filters').innerHTML = [
+        ['all', '全部'], ['needs', '需处理'], ['progressing', '下载中'], ['completed', '已完成'],
+      ].map(([key, label]) => `<button class="filter-tab ${downloadStateFilter === key ? 'active' : ''}" data-action="download-state-filter" data-state="${key}" aria-pressed="${downloadStateFilter === key}">${label}<span>${stateCounts[key]}</span></button>`).join('');
       $('download-filters').innerHTML = [
-        `<button class="filter-tab ${downloadAccountFilter === 'all' ? 'active' : ''}" data-action="download-filter" data-account="all" aria-pressed="${downloadAccountFilter === 'all'}">全部<span>${downloads.length}</span></button>`,
+        `<button class="filter-tab ${downloadAccountFilter === 'all' ? 'active' : ''}" data-action="download-filter" data-account="all" aria-pressed="${downloadAccountFilter === 'all'}">全部账号<span>${downloads.length}</span></button>`,
         ...[...accountBuckets.values()].map(bucket => `<button class="filter-tab ${downloadAccountFilter === bucket.id ? 'active' : ''}" data-action="download-filter" data-account="${esc(bucket.id)}" aria-pressed="${downloadAccountFilter === bucket.id}">${esc(bucket.name)}<span>${bucket.count}</span></button>`),
       ].join('');
-      const hasFinished = downloads.some(item => item.state !== 'progressing');
-      const hasMissing = downloads.some(item => item.state !== 'progressing' && item.fileExists === false);
+      const hasFinished = downloads.some(item => item.state !== 'progressing' && !item.canResume);
+      const hasMissing = downloads.some(item => item.state !== 'progressing' && !item.canResume && item.fileExists === false);
       $('download-clear-actions').innerHTML = `${hasMissing ? '<button class="button button-secondary button-small" data-action="clear-downloads" data-scope="missing">清理失效</button>' : ''}${hasFinished ? '<button class="button button-secondary button-small" data-action="clear-downloads" data-scope="finished">清理已完成</button>' : ''}`;
       const q = downloadSearch.trim().toLocaleLowerCase();
       const filtered = downloads.filter(item => {
         if (downloadAccountFilter !== 'all' && item.accountId !== downloadAccountFilter) return false;
+        if (downloadStateFilter === 'needs' && (!(needsAttention(item) || (item.state === 'completed' && item.fileExists === false)) || !accountIds.has(item.accountId))) return false;
+        if (downloadStateFilter === 'progressing' && item.state !== 'progressing') return false;
+        if (downloadStateFilter === 'completed' && (item.state !== 'completed' || item.fileExists === false)) return false;
         if (!q) return true;
-        return `${item.filename} ${item.accountName || ''}`.toLocaleLowerCase().includes(q);
+        return `${item.filename} ${item.accountName || ''} ${item.error || ''}`.toLocaleLowerCase().includes(q);
       });
       $('download-list-body').innerHTML = filtered.length ? `<div class="download-list">${filtered.map(item => {
         const total = Math.max(0, Number(item.totalBytes) || 0);
@@ -690,12 +722,72 @@
         const date = new Date(item.startedAt);
         const started = Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN');
         const missing = item.state !== 'progressing' && item.fileExists === false;
+        const accountAvailable = accounts().some(account => account.id === item.accountId);
+        const canRetry = (['interrupted', 'cancelled'].includes(item.state) || (item.state === 'completed' && missing)) && accountAvailable;
         const statusText = `${labels[item.state] || '状态未知'}${item.state === 'progressing' && percent !== null ? ` ${percent}%` : ''}`;
+        const failure = item.error || (item.state === 'cancelled' ? '下载已取消；可回到原账号网页重新下载。' : item.state === 'interrupted' ? (item.canResume ? '连接中断；可尝试续传，失败时可重新下载。' : '连接中断；此下载不可续传，请回到原账号网页重新下载。') : missing ? '下载文件已移动或删除。' : '');
+        const pending = pendingDownloads.has(item.id);
         const actions = item.state === 'progressing'
-          ? `<button class="button button-secondary button-small" data-action="cancel-download" data-id="${esc(item.id)}" aria-label="取消下载${esc(item.filename)}">取消下载</button>`
-          : `${item.state === 'completed' && !missing ? `<button class="button button-secondary button-small" data-action="open-download" data-id="${esc(item.id)}" aria-label="打开文件${esc(item.filename)}">打开文件</button>` : ''}<button class="button button-secondary button-small" data-action="reveal-download" data-id="${esc(item.id)}" ${item.path && !missing ? '' : 'disabled'} aria-label="打开${esc(item.filename)}所在位置">打开位置</button><button class="icon-button" data-action="remove-download" data-id="${esc(item.id)}" aria-label="移除${esc(item.filename)}的记录" title="移除记录">${icon('trash')}</button>`;
-        return `<article class="download-item"><span class="stat-icon blue">${icon('download')}</span><div class="download-details"><h2 title="${esc(item.filename)}">${esc(item.filename)}</h2><p>${esc(item.accountName || '已移除的账号')}<span> · ${esc(statusText)}</span>${missing ? '<span class="download-missing-tag"> · 文件已移动或删除</span>' : ''}</p>${progress}<small>${esc(size)}${started ? ` · ${esc(started)}` : ''}</small></div><div class="download-item-actions">${actions}</div></article>`;
+          ? `<button class="button button-secondary button-small" data-action="cancel-download" data-id="${esc(item.id)}" ${pending ? 'disabled' : ''} aria-label="取消下载${esc(item.filename)}">${pending ? '正在取消…' : '取消下载'}</button>`
+          : `${item.state === 'completed' && !missing ? `<button class="button button-secondary button-small" data-action="open-download" data-id="${esc(item.id)}" aria-label="打开文件${esc(item.filename)}">打开文件</button>` : ''}${item.state === 'interrupted' && item.canResume ? `<button class="button button-secondary button-small" data-action="resume-download" data-id="${esc(item.id)}" ${pending ? 'disabled' : ''} aria-label="继续下载${esc(item.filename)}">${pending ? '正在继续…' : '继续下载'}</button>` : ''}${canRetry ? `<button class="button button-primary button-small" data-action="retry-download" data-id="${esc(item.id)}" aria-label="重新下载${esc(item.filename)}">回到网页重试</button>` : ''}<button class="button button-secondary button-small" data-action="reveal-download" data-id="${esc(item.id)}" ${item.path && !missing ? '' : 'disabled'} aria-label="打开${esc(item.filename)}所在位置">打开位置</button><button class="icon-button" data-action="remove-download" data-id="${esc(item.id)}" aria-label="移除${esc(item.filename)}的记录" title="移除记录">${icon('trash')}</button>`;
+        return `<article class="download-item ${failure ? 'download-item-attention' : ''}"><span class="stat-icon ${failure ? 'sand' : 'blue'}">${icon('download')}</span><div class="download-details"><h2 title="${esc(item.filename)}">${esc(item.filename)}</h2><p>${esc(item.accountName || '已移除的账号')}<span> · ${esc(statusText)}</span>${missing ? '<span class="download-missing-tag"> · 文件已移动或删除</span>' : ''}</p>${progress}${failure ? `<small class="download-error">${esc(failure)}</small>` : ''}<small>${esc(size)}${started ? ` · ${esc(started)}` : ''}</small></div><div class="download-item-actions">${actions}</div></article>`;
       }).join('')}</div>` : `<div class="no-results">${icon('search')}<h3>没有匹配的下载记录</h3><p>试试其他关键词，或切换账号筛选。</p><button class="button button-secondary button-small" data-action="clear-download-filter">清除筛选</button></div>`;
+    }
+    function healthInfo(account) {
+      const meta = runtime(account.id);
+      const currentPhase = phase(account.id);
+      if (isHibernated(account.id)) return { key: 'hibernated', label: '已休眠', detail: '网页已关闭以释放内存；本机登录资料保留。', action: 'health-wake', actionLabel: '唤醒页面' };
+      if (currentPhase === 'error') return { key: 'error', label: '加载失败', detail: meta.error || '网页暂时无法打开，可重新加载。', action: 'health-retry', actionLabel: '重试加载' };
+      if (currentPhase === 'loading') return { key: 'loading', label: '正在加载', detail: '网页正在启动；如果长时间没有完成，可到工作台刷新。', action: '', actionLabel: '正在加载' };
+      if (currentPhase === 'loaded') return { key: 'loaded', label: '页面已加载', detail: meta.title || '网页内容已就绪；登录状态请以页面显示为准。', action: 'health-open', actionLabel: '打开工作台' };
+      return { key: 'idle', label: '尚未打开', detail: '打开账号空间后即可加载网页。', action: 'health-open', actionLabel: '打开工作台' };
+    }
+    function renderDesktopHealth() {
+      const states = accounts().map(account => ({ account, info: healthInfo(account) }));
+      const signature = JSON.stringify([states.map(({ account, info }) => [account.id, account.name, account.group, account.color, info.key, info.detail]), ready, readError, snapshot.state.sortOrder]);
+      if ($('health-account-list').dataset.renderKey === signature) return;
+      $('health-account-list').dataset.renderKey = signature;
+      const counts = Object.fromEntries(['loaded', 'loading', 'idle', 'hibernated', 'error'].map(key => [key, states.filter(item => item.info.key === key).length]));
+      $('health-loaded-count').textContent = counts.loaded;
+      $('health-loading-count').textContent = counts.loading;
+      $('health-idle-count').textContent = counts.idle;
+      $('health-hibernated-count').textContent = counts.hibernated;
+      $('health-error-count').textContent = counts.error;
+      $('health-list-count').textContent = ready ? states.length : '—';
+      const errorBadge = $('health-count');
+      errorBadge.textContent = counts.error;
+      errorBadge.hidden = counts.error === 0;
+      const hero = $('health-hero');
+      hero.classList.toggle('has-errors', counts.error > 0);
+      const healthLabel = counts.error ? `空间状态，有 ${counts.error} 个账号空间加载失败` : '空间状态';
+      const healthLink = document.querySelector('.nav-item[data-page="health"]');
+      healthLink.setAttribute('aria-label', healthLabel);
+      healthLink.title = healthLabel;
+      $('health-overall-title').textContent = !ready
+        ? (readError ? '无法读取账号空间状态' : '正在读取空间状态')
+        : counts.error ? `${counts.error} 个空间需要处理` : states.length ? '未发现加载异常' : '还没有账号空间';
+      $('health-overall-description').textContent = !ready
+        ? (readError || '正在读取本机账号和网页容器状态。')
+        : counts.error ? '失败原因和重试入口已列在下方；其余空间仍可正常使用。'
+          : states.length ? '所有空间目前都没有加载错误。网页已加载不代表账号已登录。' : '创建账号空间后，这里会显示页面运行状态和恢复操作。';
+      if (!ready) {
+        $('health-account-list').innerHTML = `<div class="no-results">${icon('layers')}<h3>${readError ? '暂时无法读取账号' : '正在读取账号'}</h3><p>${esc(readError || '请稍候，本机状态读取完成后会显示账号空间。')}</p><button class="button button-secondary button-small" data-action="retry-state" ${readError ? '' : 'disabled'}>重试读取</button></div>`;
+        return;
+      }
+      if (!states.length) {
+        $('health-account-list').innerHTML = `<div class="empty-panel health-empty"><span class="empty-illustration">${icon('plus')}</span><div class="empty-copy"><h2>先创建一个账号空间</h2><p>创建后即可在这里查看网页加载状态，并快速恢复休眠或失败的空间。</p></div><button class="button button-primary" data-action="add">${icon('plus')}新建账号</button></div>`;
+        return;
+      }
+      const sorted = M.filterAccounts(accounts(), '', '全部', snapshot.state.sortOrder || 'pinned');
+      const statePriority = { error: 0, loading: 1, idle: 2, hibernated: 3, loaded: 4 };
+      sorted.sort((left, right) => statePriority[healthInfo(left).key] - statePriority[healthInfo(right).key]);
+      $('health-account-list').innerHTML = `<div class="health-account-rows">${sorted.map(account => {
+        const info = healthInfo(account);
+        const action = info.action
+          ? `<button class="button ${info.key === 'error' ? 'button-primary' : 'button-secondary'} button-small" data-action="${info.action}" data-id="${esc(account.id)}">${esc(info.actionLabel)}</button>`
+          : `<button class="button button-secondary button-small" disabled>${esc(info.actionLabel)}</button>`;
+        return `<article class="health-account-row"><div class="health-account-identity">${avatar(account)}<div><h3>${esc(account.name)}</h3><p>${esc(account.group)}</p></div></div><div class="health-state health-state-${info.key}"><span class="health-state-dot"></span><strong>${esc(info.label)}</strong><p title="${esc(info.detail)}">${esc(info.detail)}</p></div><div class="health-row-actions">${action}</div></article>`;
+      }).join('')}</div>`;
     }
     function renderDesktop() {
       const ws = workspace();
@@ -704,6 +796,7 @@
       $('stat-total').textContent = accounts().length;
       $('stat-ready').textContent = accounts().filter(account => phase(account.id) === 'loaded').length;
       $('stat-groups').textContent = new Set(accounts().map(account => account.group)).size;
+      renderDesktopHealth();
       const accountKey = JSON.stringify([snapshot.state.accounts, snapshot.state.density, accounts().map(account => [phase(account.id), isHibernated(account.id), activeViews().has(account.id)]), ready, readError]);
       if (accountKey !== accountSignature) { accountSignature = accountKey; renderDesktopFilters(); renderDesktopCards(); }
       // Workspace markup only displays phase/error metadata. Page title and URL
@@ -746,6 +839,9 @@
         $('data-directory').textContent = snapshot.app?.dataPath || '尚未读取';
         $('downloads-directory').textContent = snapshot.app?.downloadsPath || '尚未读取';
         $('desktop-storage-status').textContent = ready ? '主进程本机持久化' : readError ? '读取失败' : '正在读取';
+        const canUndoRestore = ready && snapshot.app?.canUndoRestore === true;
+        $('undo-restore-button').disabled = !canUndoRestore;
+        $('restore-undo-description').textContent = canUndoRestore ? '已安全保留恢复前的账号配置、主题和布局；点击撤销可还原。' : '尚无可撤销的恢复操作。';
         const keepaliveUsage = $('desktop-keepalive-usage');
         if (keepaliveUsage) keepaliveUsage.textContent = `当前运行 ${ws.activeViewIds?.length || 0} / ${ws.maxActiveViews || 3} 个网页；超出上限自动释放最早未使用的网页内存，保留登录态。`;
         document.querySelectorAll('[data-action="set-max-views"]').forEach(button => {
@@ -919,6 +1015,31 @@
     async function handleDesktopAction(target) {
       const { action, id, pane } = target.dataset;
       const account = accounts().find(item => item.id === id);
+      if (['resume-download', 'retry-download', 'cancel-download'].includes(action) && id) {
+        if (pendingDownloads.has(id)) return;
+        pendingDownloads.add(id);
+        renderDownloads();
+        try {
+          if (action === 'resume-download') {
+            const next = await call('resumeDownload', id);
+            acceptSnapshot(next);
+            notify('正在尝试续传下载。');
+          } else if (action === 'cancel-download') {
+            acceptSnapshot(await call('cancelDownload', id));
+            notify('正在取消下载…');
+          } else {
+            const result = await call('retryDownload', id);
+            acceptSnapshot(await call('getState'));
+            await chooseWorkspaceAccount(result.accountId, true);
+            if (result.phase === 'error') await call('reloadAccount', result.accountId);
+            notify(`${result.createdAccount ? '原账号已移除，已为下载记录重建独立空间。' : ''}已打开「${result.accountName}」的网页工作台，请重新发起「${result.filename}」下载。`);
+          }
+        } finally {
+          pendingDownloads.delete(id);
+          renderDownloads();
+        }
+        return;
+      }
       if (action === 'open' || action === 'select-account') {
         if (account) await chooseWorkspaceAccount(id, action === 'open');
         return;
@@ -1019,6 +1140,20 @@
             scheduleWorkspace();
             break;
           }
+          case 'health-open':
+            if (account) await chooseWorkspaceAccount(account.id, true);
+            break;
+          case 'health-wake':
+            if (account) await chooseWorkspaceAccount(account.id, true);
+            break;
+          case 'health-retry':
+            if (account) {
+              await chooseWorkspaceAccount(account.id, true);
+              await call('reloadAccount', account.id);
+              scheduleWorkspace();
+              notify(`正在重新加载「${account.name}」。`);
+            }
+            break;
           case 'set-max-views': {
             const limit = Number(target.dataset.limit);
             if (ready && Number.isInteger(limit)) {
@@ -1053,6 +1188,15 @@
             $('workspace-preset-status').textContent = '已删除所选工作台预设。';
             break;
           }
+          case 'create-automatic-backup': {
+            const result = await call('createAutomaticBackup');
+            if (result?.snapshot) acceptSnapshot(result.snapshot);
+            notify('已立即创建一个自动备份版本。');
+            break;
+          }
+          case 'open-automatic-backups-directory':
+            await call('openAutomaticBackupsDirectory');
+            break;
           case 'create-backup': {
             const result = await withoutWorkspace(() => call('createBackup'));
             if (!result.canceled) notify(`本机设置备份已保存：${result.file}`);
@@ -1063,13 +1207,30 @@
             if (result.canceled) break;
             acceptSnapshot(result.snapshot);
             scheduleWorkspace();
-            notify(`已恢复 ${result.accounts} 个账号配置与工作台设置；网页登录会话未更改。`);
+            notify(`已恢复 ${result.accounts} 个账号配置与工作台设置；恢复前的配置可随时撤销。`);
+            break;
+          }
+          case 'undo-restore': {
+            const result = await withoutWorkspace(() => call('undoRestore'));
+            if (result.canceled) break;
+            acceptSnapshot(result.snapshot);
+            scheduleWorkspace();
+            notify(`已撤销最近一次恢复，恢复 ${result.accounts} 个账号空间。`);
+            break;
+          }
+          case 'restore-automatic-backup': {
+            const result = await withoutWorkspace(() => call('restoreAutomaticBackup', id));
+            if (result.canceled) break;
+            acceptSnapshot(result.snapshot);
+            scheduleWorkspace();
+            notify(`已恢复 ${result.accounts} 个账号空间；原配置已保留，可从上方撤销。`);
             break;
           }
           case 'filter': group = target.dataset.group; renderDesktopFilters(); renderDesktopCards(); motion.refresh($('account-grid')); break;
           case 'clear-filter': group = '全部'; search = ''; $('account-search').value = ''; renderDesktopFilters(); renderDesktopCards(); motion.refresh($('account-grid')); break;
           case 'download-filter': downloadAccountFilter = target.dataset.account || 'all'; renderDownloads(); break;
-          case 'clear-download-filter': downloadAccountFilter = 'all'; downloadSearch = ''; renderDownloads(); break;
+          case 'download-state-filter': downloadStateFilter = target.dataset.state || 'all'; renderDownloads(); break;
+          case 'clear-download-filter': downloadAccountFilter = 'all'; downloadStateFilter = 'all'; downloadSearch = ''; renderDownloads(); break;
           case 'view-grid': useList = false; renderDesktopCards(); motion.refresh($('account-grid')); break;
           case 'view-list': useList = true; renderDesktopCards(); motion.refresh($('account-grid')); break;
           case 'go-workspace': location.hash = 'workspace'; break;
@@ -1104,7 +1265,6 @@
           case 'open-data-directory': await call('openDataDirectory'); break;
           case 'reveal-download': await call('revealDownload', id); break;
           case 'open-download': await call('openDownload', id); break;
-          case 'cancel-download': acceptSnapshot(await call('cancelDownload', id)); notify('已取消下载。'); break;
           case 'remove-download': acceptSnapshot(await call('removeDownload', id)); notify('已移除该下载记录。'); break;
           case 'clear-downloads': {
             const scope = target.dataset.scope || 'finished';
@@ -1192,11 +1352,11 @@
     document.querySelector('#account-form [type="submit"]').textContent = '保存账号';
     document.querySelector('#info-dialog .eyebrow').textContent = 'DOUBAO DESK';
     document.querySelector('[data-action="density-comfortable"]').closest('.setting-row').querySelector('p').textContent = '舒适与紧凑两种排列，偏好保存在本机。';
-    $('storage-status').closest('.settings-card').innerHTML = `<div class="settings-card-heading"><span class="stat-icon blue">${icon('lock')}</span><div><h2>本机数据与工作台</h2><p>独立空间保存在本机，登录状态以网页为准。</p></div></div><div class="setting-row"><div><h3>账号与布局保存</h3><p>由桌面主进程持久化，不读取浏览器演示数据。</p></div><span class="subtle-badge" id="desktop-storage-status">正在读取</span></div><div class="setting-row"><div><h3>后台保活账号数</h3><p id="desktop-keepalive-usage">超出上限自动释放最早未使用的网页内存，保留登录态。</p></div><div class="keepalive-switch" role="group" aria-label="后台保活账号数"><button class="button button-small" data-action="set-max-views" data-limit="2">2</button><button class="button button-small" data-action="set-max-views" data-limit="3">3</button><button class="button button-small" data-action="set-max-views" data-limit="4">4</button><button class="button button-small" data-action="set-max-views" data-limit="6">6</button></div></div><div class="setting-row directory-setting"><div><h3>本地数据目录</h3><p class="directory-path" id="data-directory">尚未读取</p><p>包含账号配置和独立空间资料，请妥善保管。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div><div class="setting-row directory-setting"><div><h3>下载根目录</h3><p class="directory-path" id="downloads-directory">尚未读取</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="choose-download-directory">选择下载目录</button><button class="button button-secondary button-small" data-action="open-downloads-directory">打开下载目录</button></div></div>`;
+    $('storage-status').closest('.settings-card').innerHTML = `<div class="settings-card-heading"><span class="stat-icon blue">${icon('lock')}</span><div><h2>本机数据与工作台</h2><p>独立空间保存在本机，登录状态以网页为准。</p></div></div><div class="setting-row"><div><h3>账号与布局保存</h3><p>由桌面主进程持久化，不读取浏览器演示数据。</p></div><span class="subtle-badge" id="desktop-storage-status">正在读取</span></div><div class="setting-row"><div><h3>后台保活账号数</h3><p id="desktop-keepalive-usage">超出上限自动释放最早未使用的网页内存，保留登录态。</p></div><div class="keepalive-switch" role="group" aria-label="后台保活账号数"><button class="button button-small" data-action="set-max-views" data-limit="2">2</button><button class="button button-small" data-action="set-max-views" data-limit="3">3</button><button class="button button-small" data-action="set-max-views" data-limit="4">4</button><button class="button button-small" data-action="set-max-views" data-limit="6">6</button></div></div><div class="setting-row directory-setting"><div><h3>本地数据目录</h3><p class="directory-path" id="data-directory">尚未读取</p><p>包含账号配置和独立空间资料，请妥善保管。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div><div class="setting-row directory-setting"><div><h3>下载根目录</h3><p class="directory-path" id="downloads-directory">尚未读取</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="choose-download-directory">选择下载目录</button><button class="button button-secondary button-small" data-action="open-downloads-directory">打开下载目录</button></div></div><div class="setting-row shortcuts-row"><div><h3>快捷键</h3><p>无需离开网页工作台即可切换账号和控制页面。</p></div><div class="shortcut-list" aria-label="应用快捷键"><span><kbd>Ctrl</kbd> + <kbd>K</kbd><small>快速切换</small></span><span><kbd>Ctrl</kbd> + <kbd>1–9</kbd><small>直达账号</small></span><span><kbd>Ctrl</kbd> + <kbd>Tab</kbd><small>轮换账号</small></span><span><kbd>Ctrl</kbd> + <kbd>B</kbd><small>展开或收起账号栏</small></span><span><kbd>F5</kbd><small>刷新当前网页</small></span><span><kbd>Alt</kbd> + <kbd>← / →</kbd><small>网页后退 / 前进</small></span><span><kbd>Ctrl</kbd> + <kbd>+ / − / 0</kbd><small>缩放 / 重置</small></span></div></div>`;
     function renderDesktopDataTools() {
       const note = document.querySelector('.settings-note');
       if (!note || $('desktop-extra-settings')) return;
-      note.insertAdjacentHTML('beforebegin', `<div id="desktop-extra-settings"><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon blue">${icon('layers')}</span><div><h2>工作台预设</h2><p>保存主副屏账号与分屏比例，之后可快速恢复。</p></div></div><div class="setting-row"><label class="form-field preset-name-field">预设名称<input id="workspace-preset-name" maxlength="32" autocomplete="off" placeholder="例如：工作 / 日常"></label><button class="button button-secondary button-small" data-action="save-workspace-preset">保存当前布局</button></div><div class="setting-row"><label class="form-field preset-name-field">已保存预设<select id="workspace-preset-select"><option value="">选择一个预设</option></select></label><div class="directory-actions"><button class="button button-secondary button-small" data-action="apply-workspace-preset">应用</button><button class="button button-secondary button-small" data-action="remove-workspace-preset">删除</button></div></div><p class="settings-note-inline" id="workspace-preset-status" role="status" aria-live="polite"></p></div><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon sage">${icon('lock')}</span><div><h2>备份与恢复</h2><p>导出账号配置、主题、工作台布局和预设；不会包含 Cookie、网页登录态、下载记录或下载文件。</p></div></div><div class="setting-row"><div><h3>本机设置备份</h3><p>恢复前会显示内容摘要并要求确认；现有网页登录会话保持不变。</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="create-backup">导出备份</button><button class="button button-secondary button-small" data-action="restore-backup">恢复备份</button></div></div></div><div class="settings-card" id="data-health-card" hidden><div class="settings-card-heading"><span class="stat-icon sand">${icon('info')}</span><div><h2>数据文件自检</h2><p>启动时发现无法读取的配置文件时，会先保留原文件副本；可打开目录检查并恢复。</p></div></div><div id="data-health-messages" class="data-health-messages" role="status" aria-live="polite"></div><div class="setting-row"><div><h3>本机数据目录</h3><p>异常原文件以 <code>.invalid-时间戳.bak</code> 结尾保存。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div></div></div>`);
+      note.insertAdjacentHTML('beforebegin', `<div id="desktop-extra-settings"><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon blue">${icon('layers')}</span><div><h2>工作台预设</h2><p>保存主副屏账号与分屏比例，之后可快速恢复。</p></div></div><div class="setting-row"><label class="form-field preset-name-field">预设名称<input id="workspace-preset-name" maxlength="32" autocomplete="off" placeholder="例如：工作 / 日常"></label><button class="button button-secondary button-small" data-action="save-workspace-preset">保存当前布局</button></div><div class="setting-row"><label class="form-field preset-name-field">已保存预设<select id="workspace-preset-select"><option value="">选择一个预设</option></select></label><div class="directory-actions"><button class="button button-secondary button-small" data-action="apply-workspace-preset">应用</button><button class="button button-secondary button-small" data-action="remove-workspace-preset">删除</button></div></div><p class="settings-note-inline" id="workspace-preset-status" role="status" aria-live="polite"></p></div><div class="settings-card"><div class="settings-card-heading"><span class="stat-icon sage">${icon('lock')}</span><div><h2>备份与恢复</h2><p>导出账号配置、主题、工作台布局和预设；不会包含 Cookie、网页登录态、下载记录或下载文件。</p></div></div><div class="setting-row"><div><h3>本机设置备份</h3><p>恢复前会自动保留当前配置；不会改动网页登录态、Cookie、下载记录或文件。</p></div><div class="directory-actions"><button class="button button-secondary button-small" data-action="create-backup">导出备份</button><button class="button button-secondary button-small" data-action="restore-backup">恢复备份</button></div></div><div class="setting-row"><div><h3>撤销最近一次恢复</h3><p id="restore-undo-description">尚无可撤销的恢复操作。</p></div><button id="undo-restore-button" class="button button-secondary button-small" data-action="undo-restore" disabled>撤销恢复</button></div><div class="auto-backup-heading"><h3>自动备份历史</h3><span class="subtle-badge" id="automatic-backup-count">0 / 20</span></div><div class="auto-backup-actions"><button class="button button-secondary button-small" data-action="create-automatic-backup">立即备份</button><button class="button button-secondary button-small" data-action="open-automatic-backups-directory">打开备份文件夹</button></div><p class="auto-backup-note">更改账号资料、主题、下载目录或工作台设置前自动保存；最多保留 20 个版本，不含 Cookie、下载记录和文件。</p><div id="automatic-backup-list" class="automatic-backup-list" role="list" aria-label="自动备份历史"></div></div><div class="settings-card" id="data-health-card" hidden><div class="settings-card-heading"><span class="stat-icon sand">${icon('info')}</span><div><h2>数据文件自检</h2><p>启动时发现无法读取的配置文件时，会先保留原文件副本；可打开目录检查并恢复。</p></div></div><div id="data-health-messages" class="data-health-messages" role="status" aria-live="polite"></div><div class="setting-row"><div><h3>本机数据目录</h3><p>异常原文件以 <code>.invalid-时间戳.bak</code> 结尾保存。</p></div><button class="button button-secondary button-small" data-action="open-data-directory">打开数据目录</button></div></div></div>`);
       const select = $('workspace-preset-select');
       select.addEventListener('change', () => {
         $('workspace-preset-status').textContent = '';
@@ -1213,6 +1373,23 @@
       document.querySelector('[data-action="remove-workspace-preset"]').disabled = !ready || !selected;
       document.querySelector('[data-action="save-workspace-preset"]').disabled = !ready || !snapshot.state.selectedAccountId || presets.length >= 20;
       select.disabled = !ready || presets.length === 0;
+    }
+    function renderAutomaticBackups() {
+      const container = $('automatic-backup-list');
+      if (!container) return;
+      const backups = snapshot.app?.automaticBackups || [];
+      const limit = snapshot.app?.maxAutomaticBackups || 20;
+      $('automatic-backup-count').textContent = `${backups.length} / ${limit}`;
+      document.querySelectorAll('[data-action="create-automatic-backup"], [data-action="open-automatic-backups-directory"]').forEach(button => { button.disabled = !ready; });
+      const renderKey = JSON.stringify([ready, backups, limit]);
+      if (container.dataset.renderKey === renderKey) return;
+      container.dataset.renderKey = renderKey;
+      container.innerHTML = backups.length ? backups.map(backup => {
+        const date = new Date(backup.createdAt);
+        const label = Number.isNaN(date.getTime()) ? backup.createdAt : date.toLocaleString('zh-CN');
+        const theme = T.getTheme(backup.theme).name;
+        return `<article class="automatic-backup-row" role="listitem"><div class="automatic-backup-copy"><strong>${esc(label)}</strong><small>${backup.accounts} 个账号 · ${esc(theme)} · ${backup.presets} 个预设</small></div><button class="button button-secondary button-small" data-action="restore-automatic-backup" data-id="${esc(backup.id)}" ${ready ? '' : 'disabled'}>恢复此版本</button></article>`;
+      }).join('') : '<p class="automatic-backup-empty">账号有变更后，会在这里留下可恢复的版本。</p>';
     }
     function renderWorkspacePresets() {
       const select = $('workspace-preset-select');
@@ -1231,6 +1408,7 @@
         if (presets.some(preset => preset.id === selectedId)) select.value = selectedId;
       }
       syncWorkspacePresetButtons();
+      renderAutomaticBackups();
       const card = $('data-health-card');
       const warnings = snapshot.app?.warnings || [];
       card.hidden = warnings.length === 0;
@@ -1251,6 +1429,11 @@
       if (!target.disabled) handleDesktopAction(target).catch(report);
     });
     $('account-search').addEventListener('input', event => { search = event.target.value; renderDesktopCards(); });
+    $('account-sort-order').addEventListener('change', event => {
+      const value = event.target.value;
+      if (!ready || !['pinned', 'recent', 'name', 'group'].includes(value)) return;
+      persist('setSortOrder', value).catch(report);
+    });
     $('workspace-account-select').addEventListener('change', event => { chooseWorkspaceAccount(event.target.value).catch(report); });
     $('secondary-account-select').addEventListener('change', event => { chooseSecondaryAccount(event.target.value).catch(report); });
     $('account-form').addEventListener('submit', event => { event.preventDefault(); submitDesktopAccount().catch(report); });
@@ -1319,6 +1502,7 @@
       finally { scheduleWorkspace(); }
     });
     const desktopQuickSwitcher = createQuickSwitcher({
+      extraPages: [{ id: 'health', label: pages.health, hint: '查看加载情况、重试或唤醒页面', icon: 'pulse' }],
       getAccounts: accounts,
       getSelectedId: () => snapshot.state.selectedAccountId,
       getPhaseLabel: id => (isHibernated(id) ? '已休眠' : phaseLabels[phase(id)]),

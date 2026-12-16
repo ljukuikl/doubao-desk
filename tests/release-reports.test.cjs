@@ -84,7 +84,7 @@ test('test evidence binds to source, test scripts and lockfile and finishes only
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doubao-release-evidence-'));
   try {
     for (const directory of ['desktop', 'build', 'tests']) fs.mkdirSync(path.join(root, directory));
-    for (const name of ['package.json', 'package-lock.json', 'index.html', 'app.js', 'model.js', 'themes.js', 'themes.css', 'styles.css', 'motion.js', 'motion.css', 'preview.mjs']) fs.writeFileSync(path.join(root, name), name);
+    for (const name of ['package.json', 'package-lock.json', 'index.html', 'app.js', 'model.js', 'themes.js', 'themes.css', 'styles.css', 'redesign.css', 'motion.js', 'motion.css', 'preview.mjs']) fs.writeFileSync(path.join(root, name), name);
     fs.writeFileSync(path.join(root, 'desktop', 'main.cjs'), 'main');
     fs.writeFileSync(path.join(root, 'build', 'verify.cjs'), 'build');
     fs.writeFileSync(path.join(root, 'tests', 'smoke.mjs'), 'test');

@@ -30,7 +30,7 @@ function loadController(dependencies = {}) {
   const start = source.indexOf('class DeskController');
   const end = source.indexOf('\nlet mainWindow;', start);
   assert.ok(start >= 0 && end > start);
-  const values = { fs, path, crypto, ...core, HOME_URL: 'https://www.doubao.com/chat/', runCleanup, ...dependencies };
+  const values = { fs, path, crypto, ...core, HOME_URL: 'https://www.doubao.com/chat/', runCleanup, app: { getVersion: () => '0.0.0-test', getPath: () => process.cwd() }, ...dependencies };
   return new Function(...Object.keys(values), `${source.slice(start, end)}\nreturn DeskController;`)(...Object.values(values));
 }
 
@@ -206,9 +206,14 @@ function downloadFixture(t) {
     value.getFilename = () => 'probe.txt';
     value.getTotalBytes = () => 128;
     value.getReceivedBytes = () => 128;
+    value.getState = () => value.state || 'progressing';
+    value.canResume = () => value.resumable === true;
+    value.resume = () => { value.resumed = true; };
+    value.cancel = () => { value.state = 'cancelled'; value.emit('done', {}, 'cancelled'); };
     value.setSavePath = target => { value.target = target; };
     return value;
   }
+  controller.sendShortcut = payload => { controller.lastShortcut = payload; };
   return { directory, store, account, controller, errors, item, publishes: () => publishes };
 }
 
@@ -246,6 +251,60 @@ test('failed download-history save restores all 1000 previous records, releases 
   assert.equal(records.length, 1000);
   assert.equal(records[0].state, 'completed');
   assert.equal(records[0].receivedBytes, 128);
+});
+
+test('interrupted downloads expose resume only when Chromium can resume, and resume/cancel update persisted state', async t => {
+  const f = downloadFixture(t);
+  const resumable = f.item();
+  f.controller.onDownload(f.account.id, { preventDefault() { assert.fail('download was cancelled'); } }, resumable);
+  const record = f.store.downloads[0];
+  resumable.resumable = true;
+  resumable.state = 'interrupted';
+  resumable.emit('updated', {}, 'interrupted');
+  assert.equal(f.controller.snapshot().downloads[0].canResume, true);
+  assert.match(f.controller.snapshot().downloads[0].error, /可续传/);
+  f.controller.resumeDownload(record.id);
+  assert.equal(resumable.resumed, true);
+  resumable.state = 'progressing';
+  f.controller.cancelDownload(record.id);
+  assert.equal(record.state, 'cancelled');
+  assert.match(record.error, /取消/);
+  resumable.emit('done', {}, 'cancelled');
+  assert.equal(JSON.parse(fs.readFileSync(f.store.downloadsFile, 'utf8'))[0].state, 'cancelled');
+  assert.throws(() => f.controller.cancelDownload(record.id), /已结束或不存在/);
+  await assert.rejects(() => f.controller.resumeDownload(record.id), /无法续传/);
+  const plain = f.item();
+  f.controller.onDownload(f.account.id, { preventDefault() { assert.fail('second download was cancelled'); } }, plain);
+  plain.state = 'interrupted';
+  plain.emit('updated', {}, 'interrupted');
+  assert.equal(f.controller.snapshot().downloads[0].canResume, false);
+  await assert.rejects(() => f.controller.resumeDownload(f.store.downloads[0].id), /未提供续传所需/);
+});
+
+test('retry returns the owning account and re-creates an explicitly removed account space', t => {
+  const f = downloadFixture(t);
+  const value = f.item();
+  f.controller.onDownload(f.account.id, { preventDefault() { assert.fail('download was cancelled'); } }, value);
+  const record = f.store.downloads[0];
+  value.state = 'interrupted';
+  value.emit('updated', {}, 'interrupted');
+  value.emit('done', {}, 'interrupted');
+  const retry = f.controller.retryDownload(record.id);
+  assert.equal(retry.accountId, f.account.id);
+  assert.equal(retry.accountName, f.account.name);
+  assert.equal(retry.createdAccount, false);
+  record.state = 'completed';
+  fs.mkdirSync(path.dirname(record.path), { recursive: true });
+  fs.writeFileSync(record.path, 'present');
+  assert.throws(() => f.controller.retryDownload(record.id), /只有已取消、中断或文件缺失/);
+  fs.rmSync(record.path, { force: true });
+  record.state = 'interrupted';
+  f.store.remove(f.account.id);
+  const recreated = f.controller.retryDownload(record.id);
+  assert.equal(recreated.createdAccount, true);
+  assert.ok(recreated.accountId.startsWith('acc-'));
+  assert.equal(f.store.find(recreated.accountId).name, f.account.name);
+  assert.equal(JSON.parse(fs.readFileSync(f.store.downloadsFile, 'utf8'))[0].accountId, recreated.accountId);
 });
 
 test('a rejected save path releases its reservation without changing download history', t => {

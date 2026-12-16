@@ -63,7 +63,7 @@ function download(files, accountId, overrides = {}) {
     id: `dl-${crypto.randomUUID()}`, accountId, accountName: '测试账号',
     filename: 'report.txt', path: path.join(files.downloadsPath, accountId, 'report.txt'),
     state: 'progressing', receivedBytes: 12, totalBytes: 100,
-    startedAt: '2026-01-01T00:00:00.000Z', ...overrides,
+    startedAt: '2026-01-01T00:00:00.000Z', error: '', canResume: false, ...overrides,
   };
 }
 
@@ -602,6 +602,7 @@ for (const failingMethod of ['writeFileSync', 'fsyncSync', 'renameSync']) {
     const files = fixture();
     const store = openStore(files);
     store.create({ name: '原始账号' });
+    store.createAutomaticBackup = () => null;
     const before = fs.readFileSync(store.accountsFile, 'utf8');
     const stateBefore = JSON.parse(JSON.stringify(store.state));
     const expectedError = new Error(`injected ${failingMethod} failure`);
@@ -714,6 +715,7 @@ test('download loading filters invalid IDs and paths, strips unknown fields, and
   assert.deepEqual(restarted.downloads[0], {
     id: valid.id, accountId: owner.id, accountName: '名'.repeat(24), filename: '_CON.txt',
     path: valid.path, state: 'interrupted', receivedBytes: 0, totalBytes: 42, startedAt: '',
+    error: '应用关闭时下载尚未完成；请回到原账号网页重新下载。', canResume: false,
   });
 });
 
@@ -1075,6 +1077,44 @@ test('workspace presets save, apply and remove split layouts, survive restart, a
   assert.throws(() => store.saveWorkspacePreset('超出上限'), /最多保存/);
 });
 
+test('automatic backup history captures changed settings, skips volatile workspace touches, restores snapshots and enforces retention', () => {
+  const files = fixture();
+  const store = openStore(files);
+  const account = store.create({ name: '首次账号' });
+  assert.deepEqual(store.listAutomaticBackups(), [], 'the first account creation has no prior non-empty profile to preserve');
+
+  store.update({ id: account.id, name: '第二版账号' });
+  let backups = store.listAutomaticBackups();
+  assert.equal(backups.length, 1);
+  assert.equal(backups[0].accounts, 1);
+  const firstFile = path.join(store.automaticBackupsDirectory, `${backups[0].id}.json`);
+  assert.equal(store.previewBackup(firstFile).digest.length, 64);
+  assert.equal(store.readBackup(firstFile).state.accounts[0].name, '首次账号');
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(firstFile, 'utf8')), 'downloads'), false);
+
+  store.markAccountUsed(account.id, '2026-01-01T00:00:00.000Z');
+  store.setWindowBounds({ x: 10, y: 10, width: 1200, height: 800, maximized: false });
+  assert.equal(store.listAutomaticBackups().length, 1, 'last-used time and window movement do not create noisy history entries');
+
+  store.setTheme('sage');
+  backups = store.listAutomaticBackups();
+  assert.equal(backups.length, 2);
+  assert.equal(store.readBackup(path.join(store.automaticBackupsDirectory, `${backups[0].id}.json`)).preferences.theme, 'cream');
+  assert.equal(store.readBackup(path.join(store.automaticBackupsDirectory, `${backups[0].id}.json`)).state.accounts[0].name, '第二版账号');
+
+  const manual = store.createAutomaticBackup(true);
+  assert.ok(manual);
+  assert.equal(store.listAutomaticBackups().length, 3, 'manual backup creates a checkpoint even without a settings change');
+  assert.equal(store.readBackup(path.join(store.automaticBackupsDirectory, `${manual.id}.json`)).preferences.theme, 'sage');
+
+  for (let index = 0; index < 23; index++) store.update({ id: account.id, name: `账号版本 ${index}` });
+  backups = store.listAutomaticBackups();
+  assert.equal(backups.length, store.maxAutomaticBackups);
+  assert.equal(backups[0].accounts, 1);
+  assert.equal(fs.readdirSync(store.automaticBackupsDirectory).length, store.maxAutomaticBackups);
+  assert.ok(backups.every(item => /^auto-\d{8}T\d{9}Z-[a-f0-9]{12}$/.test(item.id)));
+});
+
 test('backup preview and restore validate payload, omit session/download data, and persist all selected settings', () => {
   const files = fixture();
   const store = openStore(files);
@@ -1173,7 +1213,18 @@ test('restore rolls back existing and newly created files after a failed configu
       target.saveWorkspacePreset('本机布局');
     }
     const snapshot = () => ({ state: target.state, workspace: target.workspace, theme: target.theme, downloadsPath: target.downloadsPath });
-    const disk = () => fs.readdirSync(target.directory).sort().map(name => [name, fs.readFileSync(path.join(target.directory, name))]);
+    const disk = () => {
+      const files = [];
+      const visit = directory => {
+        for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+          const file = path.join(directory, entry.name);
+          if (entry.isDirectory()) visit(file);
+          else files.push([path.relative(target.directory, file), fs.readFileSync(file)]);
+        }
+      };
+      visit(target.directory);
+      return files.sort(([left], [right]) => left.localeCompare(right));
+    };
     const before = structuredClone(snapshot());
     const originals = disk();
     for (blocked of [target.preferencesFile, target.workspaceFile]) {
@@ -1205,16 +1256,18 @@ test('removeDownload and clearDownloads protect active downloads and persist ato
   const active = download(files, owner.id, { state: 'progressing', filename: 'active.zip' });
   const done = download(files, owner.id, { state: 'completed', filename: 'done.png' });
   const failed = download(files, owner.id, { state: 'interrupted', filename: 'failed.pdf' });
-  store.downloads = [active, done, failed];
+  const resumable = download(files, owner.id, { state: 'interrupted', filename: 'resumable.zip', canResume: true });
+  store.downloads = [active, done, failed, resumable];
   store.saveDownloads();
 
-  assert.throws(() => store.removeDownload(active.id), /取消正在进行的下载/);
+  assert.throws(() => store.removeDownload(active.id), /结束正在进行或可续传的下载/);
+  assert.throws(() => store.removeDownload(resumable.id), /可续传的下载/);
   store.removeDownload(done.id);
-  assert.deepEqual(store.downloads.map(item => item.id), [active.id, failed.id]);
-  assert.equal(openStore(files).downloads.length, 2);
+  assert.deepEqual(store.downloads.map(item => item.id), [active.id, failed.id, resumable.id]);
+  assert.equal(openStore(files).downloads.length, 3);
 
   const removed = store.clearDownloads(() => true);
   assert.equal(removed, 1);
-  assert.deepEqual(store.downloads.map(item => item.id), [active.id]);
-  assert.equal(openStore(files).downloads.length, 1);
+  assert.deepEqual(store.downloads.map(item => item.id), [active.id, resumable.id]);
+  assert.equal(openStore(files).downloads.length, 2);
 });
